@@ -427,3 +427,21 @@ it("shows each group's places and MCPs, and adds or takes out places", () => {
   tap("Put Notes in Work");
   expect(act).toHaveBeenLastCalledWith({ action: "setGroup", scope: "workspace:ws-2", name: "work", group: "work" });
 });
+
+it("draws the transport choice once in Add MCP, apart from who gets it", () => {
+  state.length = 0;
+  press("MCPs");
+  press("Add MCP");
+  const texts = render()
+    .filter((n) => n.type === "Text")
+    .map((n) => n.props.children);
+  expect(texts.filter((t) => t === "Streamable HTTP")).toHaveLength(1);
+  expect(texts.filter((t) => t === "Try Streamable HTTP first, then legacy SSE at the same URL.")).toHaveLength(1);
+  // The group choices hold only their own button.
+  press("Work");
+  expect(
+    render()
+      .filter((n) => n.type === "Text")
+      .map((n) => n.props.children),
+  ).toContain("Only agents whose workspace or project is in Work.");
+});

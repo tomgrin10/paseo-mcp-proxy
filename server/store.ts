@@ -13,12 +13,36 @@ export type Secret = {
   tokens?: OAuthTokens;
   redirect?: string;
 };
+// A config file the proxy can't use, said in words: the line of a JSON mistake, or the setting it doesn't know.
+export class ConfigFileError extends Error {
+  constructor(
+    readonly kind: "mistake" | "setting",
+    readonly where: string,
+  ) {
+    super(kind === "mistake" ? "mistake near line " + where : "unknown setting at " + where);
+  }
+}
+// The line of a JSON parse error: from the engine's own "line N", its "position N", or the end of the text.
+export function jsonErrorLine(text: string, error: unknown) {
+  const message = error instanceof Error ? error.message : "";
+  const line = /\bline (\d+)/.exec(message);
+  if (line) return Number(line[1]);
+  const position = /\bposition (\d+)/.exec(message);
+  const upTo = position ? text.slice(0, Number(position[1])) : text.replace(/\s+$/, "");
+  return upTo.split("\n").length + (position ? 0 : 1);
+}
 function read(path: string) {
+  let text: string;
   try {
-    return JSON.parse(readFileSync(path, "utf8"));
+    text = readFileSync(path, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
     throw e;
+  }
+  try {
+    return JSON.parse(text);
+  } catch (e) {
+    throw new ConfigFileError("mistake", String(jsonErrorLine(text, e)));
   }
 }
 function save(path: string, value: unknown) {
@@ -88,7 +112,13 @@ export class Store {
     return inputs.length ? digest(scope, d, inputs) : digest(scope, d);
   }
   load(scope: string) {
-    return config.parse(read(this.path(scope)));
+    const parsed = config.safeParse(read(this.path(scope)));
+    if (parsed.success) return parsed.data;
+    const at = parsed.error.issues[0]?.path ?? [];
+    throw new ConfigFileError(
+      "setting",
+      at.map((part) => (typeof part === "number" ? String(part + 1) : String(part))).join(" › ") || "the top",
+    );
   }
   write(scope: string, value: ReturnType<Store["load"]>) {
     const path = this.path(scope);

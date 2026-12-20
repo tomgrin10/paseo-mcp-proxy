@@ -15,6 +15,7 @@ import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import { mcpIcon, normalViewIcon, compactViewIcon } from "./icons";
 import { GroupsTab, placeIcon, type Place } from "./groups";
 import { DefinitionDetails } from "./definition";
+import { offersSignIn } from "./sign-in-state";
 import {
   attention,
   change,
@@ -555,8 +556,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
                   button("Reconnect", () => action("connect"), true)
                 ) : (
                   <>
-                    {(s.auth === "oauth" ||
-                      (s.auth === "auto" && ["Sign in required", "Authentication required"].includes(r.status))) && (
+                    {offersSignIn(r) && (
                       <View style={{ zIndex: 5 }}>
                         <Pressable
                           accessibilityRole="button"
@@ -1018,31 +1018,6 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
                           },
                           !!d.groups?.includes(g.name),
                         )}
-                        <View style={line}>
-                          {(["auto", "http", "sse", "stdio"] as const).map((transport) => (
-                            <View key={transport}>
-                              {button(
-                                { auto: "Auto", http: "Streamable HTTP", sse: "Legacy SSE", stdio: "Local stdio" }[
-                                  transport
-                                ],
-                                () => {
-                                  if (transport === d.transport) return;
-                                  if (transport !== "stdio" && d.transport !== "stdio") return patch({ transport });
-                                  setKeyEnv(undefined);
-                                  setSecretEnv(undefined);
-                                  setChildEnv("");
-                                  setKey("");
-                                  setClientSecret("");
-                                  setClientId(undefined);
-                                  setPort("43127");
-                                  patch({ transport, target: "", auth: transport === "stdio" ? "none" : "auto" });
-                                },
-                                d.transport === transport,
-                              )}
-                            </View>
-                          ))}
-                        </View>
-                        {d.transport === "auto" && label("Try Streamable HTTP first, then legacy SSE at the same URL.")}
                       </View>
                     ))}
                   </View>
@@ -1053,6 +1028,29 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
                   )}
                 </View>
               )}
+              <View style={line}>
+                {(["auto", "http", "sse", "stdio"] as const).map((transport) => (
+                  <View key={transport}>
+                    {button(
+                      { auto: "Auto", http: "Streamable HTTP", sse: "Legacy SSE", stdio: "Local stdio" }[transport],
+                      () => {
+                        if (transport === d.transport) return;
+                        if (transport !== "stdio" && d.transport !== "stdio") return patch({ transport });
+                        setKeyEnv(undefined);
+                        setSecretEnv(undefined);
+                        setChildEnv("");
+                        setKey("");
+                        setClientSecret("");
+                        setClientId(undefined);
+                        setPort("43127");
+                        patch({ transport, target: "", auth: transport === "stdio" ? "none" : "auto" });
+                      },
+                      d.transport === transport,
+                    )}
+                  </View>
+                ))}
+              </View>
+              {d.transport === "auto" && label("Try Streamable HTTP first, then legacy SSE at the same URL.")}
               {field(d.transport === "stdio" ? "Command" : "MCP URL", d.target, (target) => patch({ target }))}
               {d.transport === "stdio" && field("Arguments · JSON array", args, setArgs)}
               {d.transport === "stdio" && field("Child environment · optional JSON object", childEnv, setChildEnv)}

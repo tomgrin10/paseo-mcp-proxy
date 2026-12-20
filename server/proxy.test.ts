@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { writeFileSync, symlinkSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { writeFileSync, symlinkSync, mkdtempSync, rmSync, readFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -690,4 +690,22 @@ it("searches and calls tools in search mode, including servers connected after t
   expect((await call.execute({ name: "acme_reverse", arguments: { word: "abc" } }, context)).isError).toBe(true);
   store.write(scope, { servers: [], disabled: ["acme"] });
   expect((await call.execute({ name: "acme_echo", arguments: { word: "hi" } }, context)).isError).toBe(true);
+});
+
+it("names a broken project file in words, with its line, and never its full path", () => {
+  const { rt, store, scope } = setup();
+  const file = store.path(scope);
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, '{\n  "servers": [\n    { "name": "draft", \n');
+  const errors = rt.reconcile(scope).errors;
+  expect(errors).toHaveLength(1);
+  expect(errors[0]).toMatch(/^Project project: its MCP file has a mistake near line 4\./);
+  expect(errors[0]).not.toContain(scope);
+  writeFileSync(file, '{ "servers": [ { "name": "draft", "transport": "carrier-pigeon", "target": "x" } ] }');
+  expect(rt.reconcile(scope).errors[0]).toMatch(
+    /^Project project: its MCP file has a setting MCP Proxy doesn't understand, at servers › 1 › transport\./,
+  );
+  mkdirSync(join(store.path(""), ".."), { recursive: true });
+  writeFileSync(store.path(""), "{ nope");
+  expect(rt.reconcile("").errors[0]).toMatch(/^Your global MCP file has a mistake near line 1\./);
 });

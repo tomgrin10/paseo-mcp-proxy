@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Row } from "../shared/contracts";
-import { signInView, trustedLine } from "./sign-in-state";
+import { offersSignIn, signInView, trustedLine } from "./sign-in-state";
 
 const loop = "https://id.example.com/authorize?redirect_uri=" + encodeURIComponent("http://localhost:3118/callback");
 const shared =
@@ -58,4 +58,15 @@ it("keeps the trust card to Trusted when a sign-in card carries the status", () 
     connected: true,
   });
   expect(trustedLine(row({ status: "Connected", tools: ["a"] }, "auto")).text).toBe("Connected · 1 tool");
+});
+
+it("offers Sign in on the MCPs screen only while signing in is the next step", () => {
+  expect(offersSignIn(row({ status: "Connected", tools: ["a"] }))).toBe(false);
+  expect(offersSignIn(row({ status: "Connected", tools: ["a"] }, "auto"))).toBe(false);
+  expect(offersSignIn(row({ status: "Connection failed · retrying" }))).toBe(false);
+  expect(offersSignIn(row({ status: "Sign in required" }))).toBe(true);
+  expect(offersSignIn(row({ status: "Authentication required" }, "auto"))).toBe(true);
+  // A sign-in under way can be started over with a new link.
+  expect(offersSignIn(row({ status: "Signing in" }))).toBe(true);
+  expect(offersSignIn(row({ status: "Sign in required" }, "none"))).toBe(false);
 });

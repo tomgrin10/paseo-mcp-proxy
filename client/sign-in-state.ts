@@ -65,3 +65,15 @@ export function trustedLine(row: Row) {
     connected,
   };
 }
+
+// The MCPs screen offers Sign in only when signing in is the next step: it needs one, or one is under way and may
+// want a new link. A connected MCP never shows it.
+export function offersSignIn(row: Pick<Row, "status" | "server">) {
+  const { auth } = row.server;
+  if (auth !== "oauth" && auth !== "auto") return false;
+  return (
+    row.status === "Sign in required" ||
+    row.status === "Authentication required" ||
+    (auth === "oauth" && row.status === "Signing in")
+  );
+}
