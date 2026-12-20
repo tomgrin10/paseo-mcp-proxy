@@ -4,11 +4,11 @@
 
 Share MCP connections between agents while the Paseo plugin is running. Requires Paseo 0.17 or newer. From this directory, run `npm ci` and then `paseo plugin install "$PWD"` for a local installation. The directory must include the installed MCP SDK when Paseo compiles the plugin.
 
-Open **MCP Proxy** from the sidebar or Command Center. Overview lists every server with its scope badge. Select a row to manage its scope or open **MCPs** and use the top-right selector, then **Add MCP**. Use `disabledTools` in config.json to disable individual tools. **Overview** shows connection health and **Activity** shows the last 100 events across scopes, filtered by selection. Arguments, results and credentials are excluded from activity.
+Open **MCP Proxy** from the sidebar or Command Center. **MCPs** lists every server: what needs you first, each with its one next step (trust, sign in, enter a key or fix the address), then what works, then what is turned off. Open a row for its address, recent events and every action. Select a project or workspace name, or **All MCPs**, to see what agents there get, including Hide and Override, then **Add MCP**. Sort, the Compact or Normal view and the chosen place are kept per daemon. Use `disabledTools` in config.json to disable individual tools. **Activity** shows the last 100 events across scopes, filtered by selection. Arguments, results and credentials are excluded from activity.
 
-**Disconnect** closes the connection and stops retries on this daemon until you select **Reconnect**. Saved credentials and shared definitions stay intact. The disconnected MCP remains visible in Overview and supplies no tools.
+**Disconnect** closes the connection and stops retries on this daemon until you select **Reconnect**. Saved credentials and shared definitions stay intact. The disconnected MCP stays in the list under Turned off and supplies no tools.
 
-The sidebar badge counts enabled MCPs that need sign-in. Under **MCPs → More → Disable on this daemon**, pause a connection without changing any configuration file. **Enable** resumes it. Local preferences persist per scope and MCP ID in the plugin’s private data.
+The sidebar badge counts enabled MCPs that need sign-in. Under **MCPs**, open a row and select **Disable on this daemon**, pause a connection without changing any configuration file. **Enable** resumes it. Local preferences persist per scope and MCP ID in the plugin’s private data.
 
 Use **Agent instructions** in the MCP editor to describe when to use a connection in up to 500 characters. The optional `instructions` field is stored in the definition. Each new interactive session receives the guidance once with a tool prefix and example if the MCP contributes tools. Project overrides replace global guidance. Keep secrets out of instructions.
 ## Configuration

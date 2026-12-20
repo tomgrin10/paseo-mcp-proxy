@@ -20,6 +20,7 @@ import {
   workspaceId,
   workspaceScope,
 } from "./shared/contracts";
+import { viewSettings } from "./shared/view";
 import { Store, digest } from "./server/store";
 import { ProxyRuntime, projectName } from "./server/proxy";
 import { agentTools, loopback, type Capabilities } from "./server/tools";
@@ -35,6 +36,8 @@ export default function contribute(
   server: PluginServerContext,
   deps: { call?: CallPlugin; setTimer?: AttentionReporterOptions["setTimer"] } = {},
 ) {
+  // The MCPs page keeps its sort, view and chosen place with the daemon.
+  server.registerSettings?.(viewSettings);
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
   const store = new Store(home);
   const rt = new ProxyRuntime(store);
