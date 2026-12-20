@@ -1,4 +1,4 @@
-import { loopback, type Row } from "../shared/contracts";
+import { loopback, needsKey, type Row } from "../shared/contracts";
 
 export type SignInView = {
   text: string;
@@ -64,4 +64,23 @@ export function trustedLine(row: Row) {
     text: row.status + (connected ? " · " + row.tools.length + (row.tools.length === 1 ? " tool" : " tools") : ""),
     connected,
   };
+}
+
+// The MCPs screen offers Sign in only when signing in is the next step: it needs one, or one is under way and may
+// want a new link. A connected MCP never shows it.
+export function offersSignIn(row: Pick<Row, "status" | "server">) {
+  const { auth } = row.server;
+  if (auth !== "oauth" && auth !== "auto") return false;
+  return (
+    row.status === "Sign in required" ||
+    row.status === "Authentication required" ||
+    (auth === "oauth" && row.status === "Signing in")
+  );
+}
+
+// What a trusted MCP's trust card turns into: the API-key ask, the sign-in, or just its status line.
+export function trustedStep(row: Row): "key" | "signIn" | "status" {
+  if (needsKey(row) || (row.server.auth === "key" && !row.server.keyEnv && row.status !== "Connected")) return "key";
+  const line = trustedLine(row);
+  return !line.connected && line.text === "Trusted" ? "signIn" : "status";
 }

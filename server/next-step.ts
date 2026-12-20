@@ -10,7 +10,8 @@ type Ask = {
   agents: string[];
   title: string;
   // trust: waiting for the user to trust it; then the proxy starts the sign-in itself. signIn: a sign-in is out.
-  stage: "trust" | "signIn";
+  // key: waiting for the user to enter its API key. group: waiting for the user to put the workspace in a group.
+  stage: "trust" | "signIn" | "key" | "group";
   // The end of the current sign-in the agent was told about. One message per sign-in.
   told?: SignInEvent["kind"];
   // Agents finishing this sign-in themselves (a pasted address): their tool answer already says how it ended.
@@ -45,6 +46,22 @@ export function message(title: string, event: Exclude<SignInEvent, { kind: "star
     event.reason +
     ". The card in this chat offers a new link; don't start another sign-in unless the user asks."
   );
+}
+
+function keyMessage(title: string, tools: number, search: boolean) {
+  return (
+    "MCP Proxy: the user entered the API key for " +
+    title +
+    ". It is connected with " +
+    tools +
+    (tools === 1 ? " tool" : " tools") +
+    (search ? ", which you can reach now through mcp_search and mcp_call" : "; agents opened from now on get them") +
+    ". Continue the task that needed it."
+  );
+}
+// A group request's key: one per workspace or project and group.
+export function groupKey(scope: string, group: string) {
+  return scope + "\ngroup:" + group;
 }
 
 export class NextStep {
@@ -127,11 +144,35 @@ export class NextStep {
     ask.quiet = on ? [...quiet, agentId] : quiet.length ? quiet : undefined;
     this.save();
   }
-  // After a restart: a sign-in that finished while the proxy was down still reaches the agent.
+  // After a restart: a sign-in that finished while the proxy was down still reaches the agent. An MCP waiting for
+  // its API key tells the agent once it connects with the key the user entered.
   settled(key: string, status: string, tools: number, search = true) {
     const ask = this.state.asks[key];
     if (ask?.stage === "signIn" && !ask.told && status === "Connected")
       this.signIn(key, { kind: "connected", tools }, search);
+    if (ask?.stage === "key" && status === "Connected") {
+      delete this.state.asks[key];
+      for (const agentId of ask.agents) this.state.outbox.push({ agentId, text: keyMessage(ask.title, tools, search) });
+      this.save();
+      void this.flush();
+    }
+  }
+  // Trust led to an MCP that wants an API key, not a sign-in: wait for the key instead.
+  awaitKey(key: string) {
+    const ask = this.state.asks[key];
+    if (!ask) return;
+    ask.stage = "key";
+    ask.at = this.now();
+    this.save();
+  }
+  // The user answered a group request: every agent that asked hears it once.
+  answered(key: string, text: string) {
+    const ask = this.state.asks[key];
+    if (ask?.stage !== "group") return;
+    delete this.state.asks[key];
+    for (const agentId of ask.agents) this.state.outbox.push({ agentId, text });
+    this.save();
+    void this.flush();
   }
   tell(agentId: string, text: string) {
     this.state.outbox.push({ agentId, text });

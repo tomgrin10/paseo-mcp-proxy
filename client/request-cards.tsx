@@ -1,8 +1,8 @@
-import { useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
+import { openExternalUrl, useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { useState, type ReactNode } from "react";
+import { Pressable, Text, TextInput, View } from "react-native";
 import type { z } from "zod";
 import {
   change,
@@ -11,11 +11,13 @@ import {
   scopeKind,
   workspaceId,
   type groupCard,
+  type keyCard,
   type trustCard,
   type Definition,
 } from "../shared/contracts";
 import { DefinitionDetails } from "./definition";
-import { trustedLine } from "./sign-in-state";
+import { trustedLine, trustedStep } from "./sign-in-state";
+import { SignInPanel } from "./sign-in-card";
 
 type Theme = PluginTimelineItemProps<unknown>["theme"];
 type ReadData = z.output<typeof read.output>;
@@ -143,8 +145,12 @@ export function TrustCard({ host, theme, item }: PluginTimelineItemProps<z.infer
   const find = (d: ReadData) => d.rows.find((r) => r.scope === scope && r.server.name === name);
   const query = useScope(host.id, scope, (d) => !!find(d)?.trusted);
   const row = query.data && find(query.data);
+  // One press: trust it, then open the sign-in page the proxy started for it.
   const act = useMutation({
-    mutationFn: (action: "trust" | "remove") => update({ action, scope, name, id }),
+    mutationFn: async (action: "trust" | "remove") => {
+      const { url } = await update({ action, scope, name, id });
+      if (action === "trust" && url) await openExternalUrl(url);
+    },
     onSuccess: () => void query.refetch(),
   });
   const where = (scopeKind(scope) === "workspace" ? "workspace " : "project ") + placeLabel(scope, query.data);
@@ -166,6 +172,11 @@ export function TrustCard({ host, theme, item }: PluginTimelineItemProps<z.infer
       />
     );
   if (row.trusted) {
+    // The same card carries on: it asks for the API key, or becomes the sign-in, in place.
+    const step = trustedStep(row);
+    if (step === "key") return <KeyPanel host={host} theme={theme} scope={scope} name={name} title={title} />;
+    if (step === "signIn")
+      return <SignInPanel host={host} theme={theme} scope={scope} name={name} title={title} url="" follow />;
     const line = trustedLine(row);
     return (
       <Frame
@@ -205,7 +216,13 @@ export function TrustCard({ host, theme, item }: PluginTimelineItemProps<z.infer
             busy={act.isPending}
             onPress={() => act.mutate("remove")}
           />
-          <Button theme={theme} label="Trust" for={title} busy={act.isPending} onPress={() => act.mutate("trust")} />
+          <Button
+            theme={theme}
+            label={s.auth === "oauth" ? "Trust and sign in" : "Trust"}
+            for={title}
+            busy={act.isPending}
+            onPress={() => act.mutate("trust")}
+          />
         </>
       }
     />
@@ -275,6 +292,120 @@ export function GroupCard({ host, theme, item }: PluginTimelineItemProps<z.infer
             onPress={() => act.mutate()}
           />
         )
+      }
+    />
+  );
+}
+
+// An agent asked for an MCP's API key. The key goes from this card to the proxy's private store, never to the chat.
+export function KeyCard({ host, theme, item }: PluginTimelineItemProps<z.infer<typeof keyCard.schema>>) {
+  return <KeyPanel host={host} theme={theme} {...item.data} />;
+}
+
+function KeyPanel(props: { host: { id: string }; theme: Theme; scope: string; name: string; title: string }) {
+  const { theme, scope, name, title } = props;
+  const c = theme.colors;
+  const [key, setKey] = useState("");
+  const update = useRpc(change);
+  const find = (d: ReadData) => d.rows.find((r) => r.scope === scope && r.server.name === name);
+  const query = useScope(props.host.id, scope, (d) => find(d)?.status === "Connected");
+  const row = query.data && find(query.data);
+  // Saved the way the MCPs screen saves an entered key: the same definition, signing in with that key.
+  const save = useMutation({
+    mutationFn: () =>
+      update({ action: "save", scope, name, id: row!.id, server: { ...row!.server, auth: "key" }, key: key.trim() }),
+    onSuccess: () => {
+      setKey("");
+      void query.refetch();
+    },
+  });
+  const error = save.error?.message ?? query.error?.message;
+  if (!query.data && !error)
+    return <Frame theme={theme} icon="KeyRound" title={title + " needs an API key"} lines={[{ text: " " }]} />;
+  if (!row)
+    return (
+      <Frame
+        theme={theme}
+        icon="KeyRound"
+        title={title + " needs an API key"}
+        lines={[{ text: error ?? "This MCP was removed." }]}
+      />
+    );
+  if (row.status === "Connected")
+    return (
+      <Frame
+        theme={theme}
+        icon="CircleCheck"
+        iconColor={c.statusSuccess}
+        title={title + " has its API key"}
+        lines={[
+          {
+            text: "Connected · " + row.tools.length + (row.tools.length === 1 ? " tool" : " tools"),
+            tone: c.statusSuccess,
+          },
+        ]}
+      />
+    );
+  if (row.server.keyEnv)
+    return (
+      <Frame
+        theme={theme}
+        icon="KeyRound"
+        iconColor={c.statusWarning}
+        title={title + " needs an API key"}
+        lines={[
+          { text: "It reads the key from the variable " + row.server.keyEnv + " on this computer. Set it there." },
+        ]}
+      />
+    );
+  // Saved once, still asking: the server refused that key.
+  const refused = row.server.auth === "key" && row.status === "API key required";
+  return (
+    <Frame
+      theme={theme}
+      icon="KeyRound"
+      iconColor={c.statusWarning}
+      title={title + " needs an API key"}
+      lines={[
+        {
+          text: refused
+            ? "It didn't accept the saved key. Enter another one."
+            : "It goes to MCP Proxy on this computer, not to the chat.",
+        },
+        ...(error ? [{ text: error, tone: c.statusDanger }] : []),
+      ]}
+      body={
+        <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+          <TextInput
+            value={key}
+            onChangeText={setKey}
+            secureTextEntry
+            placeholder="API key"
+            placeholderTextColor={c.foregroundMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            accessibilityLabel={"API key, " + title}
+            onSubmitEditing={() => key.trim() && save.mutate()}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              paddingVertical: 7,
+              paddingHorizontal: 10,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: c.border,
+              color: c.foreground,
+              fontSize: 13,
+            }}
+          />
+          <Button
+            theme={theme}
+            label="Save key"
+            for={title}
+            busy={save.isPending}
+            onPress={() => key.trim() && save.mutate()}
+          />
+        </View>
       }
     />
   );

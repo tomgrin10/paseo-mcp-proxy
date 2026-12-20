@@ -263,6 +263,12 @@ export const signInCard = {
   schema: z.object({ scope: z.string(), name, title: z.string(), url: z.string() }),
 };
 
+// An agent asks the user for an MCP's API key. The key goes from the card to the proxy's private store, never to chat.
+export const keyCard = { kind: "key", version: 1, schema: z.object({ scope: z.string(), name, title: z.string() }) };
+// The MCP waits for an API key: its definition takes one and has none, or the server asked for one.
+export function needsKey(row: Pick<Row, "status">) {
+  return row.status === "Key required" || row.status === "API key required";
+}
 // An agent's request to trust a project or workspace MCP it added. The button trusts only this exact definition.
 export const trustCard = {
   kind: "trust",

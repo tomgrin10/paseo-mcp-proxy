@@ -8,7 +8,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { AgentToolDefinition, PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { Store, digest } from "./store";
-import { cancelSignIn, change, read, signInLink } from "../shared/contracts";
+import { cancelSignIn, change, definition, read, signInLink } from "../shared/contracts";
 import { loopback } from "./tools";
 import { signInView } from "../client/sign-in-state";
 import { pluginCaller, type CallPlugin, type InvokePluginRpc } from "./call-plugin/index";
@@ -793,27 +793,26 @@ describe("the proxy takes the next step and tells the agent that asked", () => {
     p.rpc(change, { action: "trust", scope: trust.item.data.scope, name: "cloud", id: trust.item.data.id });
   const signInCards = (p: { cards: unknown[] }) => (p.cards as Card[]).filter((c) => c.item.kind === "sign-in");
 
-  it("trust starts the sign-in with its card, and the agent hears once when it connects", async () => {
+  it("trust starts the sign-in on the same card, and the agent hears once when it connects", async () => {
     const p = await setup();
     const target = await oauthMcp();
     const { saved, trust } = await added(p, target, { scopes: ["docs:read", "docs:write"] });
     // The agent is told to end its turn and wait for the proxy, not to ask the user to report back.
     expect(saved.text).toContain("MCP Proxy starts the sign-in itself");
     expect(saved.text).toContain("Don't ask the user to tell you");
-    await trustIt(p, trust);
+    // One press trusts it and hands the card the sign-in page to open; no second card goes to the chat.
+    const { url } = await trustIt(p, trust);
     // A second press, or a stale card, starts nothing more.
-    await trustIt(p, trust).catch(() => {});
-    await expect.poll(() => signInCards(p).length).toBe(1);
+    expect(await trustIt(p, trust).catch(() => ({}))).toEqual({});
     await new Promise((r) => setTimeout(r, 300));
-    expect(signInCards(p)).toHaveLength(1);
-    const [card] = signInCards(p);
-    expect(card.id).toBe("agent-site");
+    expect(signInCards(p)).toHaveLength(0);
+    expect((await p.rpc(read, { scope: "workspace:ws-a" })).rows[0].signIn).toBe(url);
     // Scopes reach the consent page with dynamic client registration, no manual client.
-    expect(new URL(card.item.data.url).searchParams.get("scope")).toBe("docs:read docs:write");
+    expect(new URL(url).searchParams.get("scope")).toBe("docs:read docs:write");
     expect(p.sent).toEqual([]);
-    expect(await (await allow(card.item.data.url)).text()).toContain("Connected");
+    expect(await (await allow(url)).text()).toContain("Connected");
     // A replayed callback changes nothing.
-    await allow(card.item.data.url).catch(() => {});
+    await allow(url).catch(() => {});
     await expect.poll(() => p.sent.length).toBe(1);
     await new Promise((r) => setTimeout(r, 300));
     expect(p.sent).toEqual([
@@ -831,7 +830,6 @@ describe("the proxy takes the next step and tells the agent that asked", () => {
     const p = await setup();
     const { trust } = await added(p, await oauthMcp());
     await trustIt(p, trust);
-    await expect.poll(() => signInCards(p).length).toBe(1);
     const row = async () => (await p.rpc(read, { scope: "workspace:ws-a" })).rows[0];
     await p.rpc(change, { action: "cancelLogin", scope: "workspace:ws-a", name: "cloud", id: (await row()).id });
     await p.rpc(change, { action: "cancelLogin", scope: "workspace:ws-a", name: "cloud", id: (await row()).id });
@@ -902,9 +900,8 @@ describe("the proxy takes the next step and tells the agent that asked", () => {
     for (const deps of [{ archived: ["agent-site"] }, { gone: ["agent-site"] }]) {
       const p = await setup(deps);
       const { trust } = await added(p, await oauthMcp());
-      await trustIt(p, trust);
-      await expect.poll(() => signInCards(p).length).toBe(1);
-      await allow(signInCards(p)[0].item.data.url);
+      const { url } = await trustIt(p, trust);
+      await allow(url);
       await expect.poll(async () => (await p.rpc(read, { scope: "workspace:ws-a" })).rows[0].status).toBe("Connected");
       await new Promise((r) => setTimeout(r, 300));
       expect(p.sent).toEqual([]);
@@ -947,7 +944,7 @@ describe("the proxy takes the next step and tells the agent that asked", () => {
   it("tells every agent that asked for the same MCP, once each", async () => {
     const p = await setup();
     const target = await oauthMcp();
-    // Two agents add the same MCP before the user trusts it: both get the sign-in card, and both hear the end.
+    // Two agents add the same MCP before the user trusts it: both trust cards sign in, and both agents hear the end.
     const { trust } = await added(p, target);
     const other = p.inWorkspace("ws-a", "agent-other");
     await other.call(await other.open(), "mcp_proxy_save", {
@@ -955,9 +952,9 @@ describe("the proxy takes the next step and tells the agent that asked", () => {
       scope: "workspace",
     });
     await other.turnEnd();
-    await trustIt(p, trust);
-    await expect.poll(() => signInCards(p).map((c) => c.id)).toEqual(["agent-site", "agent-other"]);
-    await allow(signInCards(p)[0].item.data.url);
+    const { url: first } = await trustIt(p, trust);
+    expect(signInCards(p)).toEqual([]);
+    await allow(first);
     await expect.poll(() => p.sent.map((m) => m.id).sort()).toEqual(["agent-other", "agent-site"]);
     await new Promise((r) => setTimeout(r, 300));
     expect(p.sent).toHaveLength(2);
@@ -990,9 +987,7 @@ describe("the proxy takes the next step and tells the agent that asked", () => {
   it("finishes from an address the user pasted into the card, and tells the agent", async () => {
     const p = await setup();
     const { trust } = await added(p, await oauthMcp());
-    await trustIt(p, trust);
-    await expect.poll(() => signInCards(p).length).toBe(1);
-    const url = new URL(signInCards(p)[0].item.data.url);
+    const url = new URL((await trustIt(p, trust)).url);
     // The fixture's callback is loopback, so the card offers the paste field.
     expect(loopback(url.href)).toBe(true);
     const row = async () => (await p.rpc(read, { scope: "workspace:ws-a" })).rows[0];
@@ -1013,24 +1008,132 @@ describe("the proxy takes the next step and tells the agent that asked", () => {
   it("shows why a sign-in failed on its card", async () => {
     const p = await setup();
     const { trust } = await added(p, await oauthMcp());
-    await trustIt(p, trust);
-    await expect.poll(() => signInCards(p).length).toBe(1);
-    await deny(signInCards(p)[0].item.data.url);
+    const { url } = await trustIt(p, trust);
+    await deny(url);
     const row = async () => (await p.rpc(read, { scope: "workspace:ws-a" })).rows[0];
     await expect
       .poll(async () => (await row()).signInFailure)
       .toBe("the provider declined the sign-in (access_denied)");
-    expect(signInView(await row(), true, signInCards(p)[0].item.data.url).text).toBe(
+    expect(signInView(await row(), true, url).text).toBe(
       "Sign-in failed: the provider declined the sign-in (access_denied)",
     );
+  });
+
+  // An MCP that takes an API key: 401 with an api-key challenge until the right key comes.
+  async function keyMcp(key = "example-key") {
+    const mcp = new McpServer({ name: "acme-keys", version: "1" });
+    mcp.registerTool("lookup", { inputSchema: { word: z.string() } }, ({ word }) => ({
+      content: [{ type: "text", text: "found " + word }],
+    }));
+    const http = new StreamableHTTPServerTransport({ sessionIdGenerator: () => "session" });
+    await mcp.connect(http);
+    cleanup.push(() => mcp.close());
+    return listen(
+      createServer((req, res) =>
+        req.headers.authorization === "Bearer " + key
+          ? http.handleRequest(req, res)
+          : res.writeHead(401, { "www-authenticate": 'ApiKey realm="acme"' }).end(),
+      ),
+    );
+  }
+
+  it("asks for an API key on a card, keeps it out of chat, and tells the agent when it connects", async () => {
+    const p = await setup();
+    const target = await keyMcp();
+    const tools = await p.open();
+    await p.call(tools, "mcp_proxy_save", {
+      server: { name: "keys", displayName: "Keys", transport: "http", target, auth: "auto" },
+    });
+    await expect.poll(async () => (await p.rpc(read, { scope: "" })).rows[0].status).toBe("API key required");
+    const asked = await p.call(tools, "mcp_proxy_sign_in", { name: "keys" });
+    expect(asked.text).toContain("enter the API key for Keys");
+    await p.turnEnd();
+    const card = (p.cards as Card[]).find((c) => c.item.kind === "key")!;
+    expect(card.item.data).toEqual({ scope: "", name: "keys", title: "Keys" });
+    // The card saves the key the way the screen does.
+    const row = (await p.rpc(read, { scope: "" })).rows[0];
+    await p.rpc(change, {
+      action: "save",
+      scope: "",
+      name: "keys",
+      id: row.id,
+      server: { ...row.server, auth: "key" },
+      key: "example-key",
+    });
+    // The proxy checks connections every few seconds.
+    await expect
+      .poll(() => p.sent.map((m) => m.text), { timeout: 8000 })
+      .toEqual([
+        "MCP Proxy: the user entered the API key for Keys. It is connected with 1 tool, which you can reach now " +
+          "through mcp_search and mcp_call. Continue the task that needed it.",
+      ]);
+    expect(JSON.stringify(p.sent) + JSON.stringify(p.cards)).not.toContain("example-key");
+  });
+
+  it("a workspace MCP with an API key asks for it on the trust card after trust", async () => {
+    const p = await setup();
+    const { trust } = await added(p, await keyMcp(), { auth: "auto" });
+    expect(await trustIt(p, trust)).toEqual({});
+    const row = async () => (await p.rpc(read, { scope: "workspace:ws-a" })).rows[0];
+    await expect.poll(async () => (await row()).status).toBe("API key required");
+    const r = await row();
+    await p.rpc(change, {
+      action: "save",
+      scope: "workspace:ws-a",
+      name: "cloud",
+      id: r.id,
+      server: { ...r.server, auth: "key" },
+      key: "example-key",
+    });
+    await expect
+      .poll(() => p.sent.map((m) => m.id + ": " + m.text.split(".")[0]), { timeout: 8000 })
+      .toEqual(["agent-site: MCP Proxy: the user entered the API key for Cloud"]);
+    expect(signInCards(p)).toEqual([]);
+  });
+
+  it("tells the agent when the user puts its workspace in the group it asked for", async () => {
+    const p = await setup();
+    const docs = await oauthMcp();
+    p.store.write("", {
+      servers: [
+        definition.parse({
+          name: "docs",
+          displayName: "Docs",
+          transport: "http",
+          target: docs,
+          auth: "oauth",
+          groups: ["work"],
+        }),
+      ],
+      disabled: [],
+      agentTools: true,
+      toolMode: "search",
+    });
+    const site = p.inWorkspace("ws-a", "agent-site");
+    const asked = await site.call(await site.open(), "mcp_proxy_join_group", { group: "Work" });
+    expect(asked.text).toContain("MCP Proxy messages you here when they do");
+    await site.turnEnd();
+    // Another group, or taking it out, answers nothing.
+    await p.rpc(change, { action: "setGroup", scope: "workspace:ws-a", name: "personal", group: "personal" });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(p.sent).toEqual([]);
+    await p.rpc(change, { action: "setGroup", scope: "workspace:ws-a", name: "work", group: "work" });
+    await expect
+      .poll(() => p.sent.map((m) => m.id + ": " + m.text))
+      .toEqual([
+        "agent-site: MCP Proxy: the user put workspace Site in Work. Its agents get Docs (needs a sign-in: call " +
+          "mcp_proxy_sign_in).",
+      ]);
+    // Pressing it again tells nobody twice.
+    await p.rpc(change, { action: "setGroup", scope: "workspace:ws-a", name: "work", group: "work" });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(p.sent).toHaveLength(1);
   });
 
   it("never puts a link, code, state or token in a message or the activity log", async () => {
     const p = await setup();
     const { trust } = await added(p, await oauthMcp({ token: "secret-token-value" }));
-    await trustIt(p, trust);
-    await expect.poll(() => signInCards(p).length).toBe(1);
-    const url = new URL(signInCards(p)[0].item.data.url);
+    const url = new URL((await trustIt(p, trust)).url);
     await allow(url.href);
     await expect.poll(() => p.sent.length).toBe(1);
     const said = JSON.stringify(p.sent) + JSON.stringify((await p.rpc(read, { scope: "workspace:ws-a" })).activity);

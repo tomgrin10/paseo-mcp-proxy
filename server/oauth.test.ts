@@ -29,7 +29,7 @@ async function freePort() {
   return port;
 }
 // A provider with a pre-registered app that advertises broader scopes than the client asks for.
-async function provider() {
+async function provider(refuse?: string) {
   const forms: URLSearchParams[] = [];
   let origin = "";
   origin = await listen(
@@ -52,7 +52,8 @@ async function provider() {
         );
       else if (req.url === "/token") {
         forms.push(new URLSearchParams(body));
-        res.end(JSON.stringify({ access_token: "token", token_type: "Bearer", scope: "docs:read docs:write" }));
+        if (refuse) res.writeHead(400).end(JSON.stringify({ error: "invalid_grant", error_description: refuse }));
+        else res.end(JSON.stringify({ access_token: "token", token_type: "Bearer", scope: "docs:read docs:write" }));
       } else res.writeHead(401, { "www-authenticate": "Bearer" }).end();
     }),
   );
@@ -276,4 +277,21 @@ it("says a manual client without the shared callback needs its port or redirect 
     oauthClient: { id: "app" },
   });
   await expect(login(d).begin(origin, () => {})).rejects.toThrow("needs a callback port or redirect URI");
+});
+
+it("passes on the provider's own reason when it refuses the sign-in", async () => {
+  const { origin } = await provider("The code expired");
+  const d = definition.parse({
+    name: "acme",
+    transport: "http",
+    target: origin,
+    auth: "oauth",
+    oauthClient: { id: "acme-client", port: await freePort() },
+  });
+  const l = login(d);
+  const ended: Array<string | undefined> = [];
+  const url = new URL(await l.begin(origin, (_ok, _expired, reason) => ended.push(reason)));
+  const callback = url.searchParams.get("redirect_uri") + "?code=ok&state=" + url.searchParams.get("state");
+  expect(await (await fetch(callback)).text()).toContain("Sign-in failed");
+  expect(ended).toEqual(["the provider said: The code expired"]);
 });

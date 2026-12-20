@@ -6,10 +6,14 @@ import { toolPrefix, toolName, workspaceId, type Row } from "../shared/contracts
 import { EnvironmentError } from "./environment";
 import { Connection, type SignInEvent } from "./connection";
 import { Callbacks } from "./oauth";
-import { digest, Store, type WorkspaceInfo } from "./store";
+import { ConfigFileError, digest, Store, type WorkspaceInfo } from "./store";
 
 const searchLimit = 10;
 
+// A project's short name: the last folder of its path.
+export function projectName(scope: string) {
+  return scope.split(/[\\/]/).filter(Boolean).at(-1) ?? scope;
+}
 export class ProxyRuntime {
   projects = new Set<string>();
   // Workspaces seen this run, by scope. Ones with their own MCPs are also saved in the store.
@@ -35,6 +39,18 @@ export class ProxyRuntime {
     const workspace = this.workspaces.get(scope);
     if (!workspaceId(scope)) return ["", scope];
     return workspace?.project ? ["", workspace.project, scope] : ["", scope];
+  }
+  // A config file the proxy can't read, in words: whose file and where, never the file's full path.
+  fileProblem(scope: string, error: unknown) {
+    const id = workspaceId(scope);
+    const who = !scope
+      ? "Your global MCP file"
+      : (id ? "Workspace " + (this.workspaces.get(scope)?.name || "this workspace") : "Project " + projectName(scope)) +
+        ": its MCP file";
+    if (!(error instanceof ConfigFileError)) return who + " can't be read.";
+    return error.kind === "mistake"
+      ? who + " has a mistake near line " + error.where + "."
+      : who + " has a setting MCP Proxy doesn't understand, at " + error.where + ".";
   }
   // Higher wins when two scopes define the same MCP ID.
   rank(scope: string, of: string) {
@@ -150,8 +166,8 @@ export class ProxyRuntime {
             ...(connection?.signedIn ? { signedIn: true } : {}),
           });
         }
-      } catch {
-        errors.push("Cannot read " + (root || "global") + " configuration. Check config.json.");
+      } catch (error) {
+        errors.push(this.fileProblem(root, error));
       }
     }
     for (const [id, c] of this.connections) if (roots.has(c.scope) && !active.has(id)) this.remove(id);
