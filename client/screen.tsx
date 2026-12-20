@@ -17,6 +17,7 @@ import { mcpIcon, normalViewIcon, compactViewIcon } from "./icons";
 import { GroupsTab, placeIcon, type Place } from "./groups";
 import { DefinitionDetails } from "./definition";
 import { offersSignIn } from "./sign-in-state";
+import { fromAddress, isLink } from "./add-form-state";
 import { nextStep, recent, section, stepLabel, stepText, type Section } from "./list-state";
 import { defaultView, listColumns, viewSettings, type ListColumn, type View as ViewChoices } from "../shared/view";
 import {
@@ -121,6 +122,9 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
   const [error, setError] = useState("");
   const [browserMenu, setBrowserMenu] = useState("");
   const [callback, setCallback] = useState({ id: "", value: "" });
+  // The Add form shows name, address and who gets it; the rest waits under More options.
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [otherPlaces, setOtherPlaces] = useState(false);
   const workspaces = useWorkspaces({
     hosts: [host.id],
     where: (w) => !w.background && w.hostId === host.id,
@@ -194,6 +198,8 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
     setPort("43127");
     setError("");
     setConfirm("");
+    setMoreOpen(false);
+    setOtherPlaces(false);
   }
   const data = query.data;
   const peers = useHosts()
@@ -378,8 +384,9 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
       />
     </View>
   );
-  function editor(row: Row | undefined, at: string) {
+  function editor(row: Row | undefined, at: string, more = false) {
     reset();
+    setMoreOpen(more);
     const d: Definition = row?.server ?? {
       name: "",
       target: "",
@@ -403,12 +410,89 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
   function patch(values: Partial<Definition>) {
     if (edit) setEdit({ ...edit, d: { ...edit.d, ...values } });
   }
+  // Who gets a new MCP: every agent, some groups, or one project or workspace (where it is saved).
+  function whoGetsIt() {
+    if (!edit || !d) return null;
+    const isNew = !edit.row;
+    const at = edit.at;
+    const pick = (place: string) => setEdit({ ...edit, at: place, d: { ...d, groups: undefined } });
+    const shortlist = [
+      ...new Set([
+        ...(scope ? [scope] : []),
+        ...workspaces.slice(0, 2).map((w) => workspaceScope(w.id)),
+        ...(at ? [at] : []),
+      ]),
+    ];
+    const chip = (title: string, icon: string, selected: boolean, onPress: () => void) => (
+      <Pressable
+        key={title}
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        accessibilityState={{ selected }}
+        onPress={onPress}
+        style={{
+          ...line,
+          gap: 6,
+          paddingVertical: 7,
+          paddingHorizontal: 12,
+          borderRadius: 18,
+          borderWidth: 1,
+          borderColor: selected ? c.accent : c.border,
+          backgroundColor: selected ? c.accent : "transparent",
+        }}
+      >
+        <Icon name={icon} size={14} color={selected ? c.accentForeground : c.foregroundMuted} />
+        <Text style={{ color: selected ? c.accentForeground : c.foreground }}>{title}</Text>
+      </Pressable>
+    );
+    // Editing keeps the MCP where it is; only a global MCP's groups change, as before.
+    if (!isNew && at) return null;
+    return (
+      <View style={{ gap: 6 }}>
+        {label("Who gets it")}
+        <View style={line}>
+          {chip("Every agent", "Globe", !at && !d.groups, () => (at ? pick("") : patch({ groups: undefined })))}
+          {(data?.groups ?? []).map((g) =>
+            chip(groupName(g), "Users", !at && !!d.groups?.includes(g.name), () => {
+              const groups = at ? [] : (d.groups ?? []);
+              const next = groups.includes(g.name) ? groups.filter((n) => n !== g.name) : [...groups, g.name];
+              setEdit({ ...edit, at: "", d: { ...d, groups: next.length ? next : undefined } });
+            }),
+          )}
+          {isNew &&
+            shortlist.map((place) => chip(scopeLabel(place), placeIcon(place), at === place, () => pick(place)))}
+          {isNew &&
+            !otherPlaces &&
+            chip("Another project or workspace…", "Plus", false, () => setOtherPlaces(true))}
+        </View>
+        {isNew && otherPlaces && (
+          <View style={line}>
+            {places
+              .filter((p) => !shortlist.includes(p.scope))
+              .map((p) => chip(p.name, placeIcon(p.scope), at === p.scope, () => pick(p.scope)))}
+          </View>
+        )}
+        {label(
+          at
+            ? "Only agents in " + scopeLabel(at) + "."
+            : d.groups
+              ? "Only agents whose workspace or project is in " + groupTitles(d.groups).join(" or ") + "."
+              : "Every agent on this daemon, in any project.",
+        )}
+      </View>
+    );
+  }
   function save() {
-    if (!d) return;
-    if (!(d.displayName ?? d.name).trim()) return setError("Enter a display name.");
+    if (!edit?.d) return;
+    const address = fromAddress(edit.d, args);
+    const d = { ...edit.d, transport: address.transport, target: address.target, auth: address.auth };
+    const args_ = address.args;
+    if (!(d.displayName ?? d.name).trim()) return setError("Enter a name.");
     if (!d.name) return setError("Include at least one letter from A to Z or a digit to generate an ID.");
     if (!edit?.row?.id && rows.some((r) => r.scope === edit?.at && r.server.name === d.name))
       return setError("An MCP with ID " + d.name + " already exists here. Choose a different display name.");
+    // Every check below is about a field under More options, so it opens to show the one to fix.
+    setMoreOpen(true);
     if (
       d.auth === "key" &&
       keyEnv === undefined &&
@@ -440,7 +524,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
         env,
         // Keep fields the editor doesn't show, such as scopes.
         oauthClient: manual ? { ...d.oauthClient, id: clientId, port: Number(port), secretEnv } : undefined,
-        args: d.transport === "stdio" ? JSON.parse(args) : [],
+        args: d.transport === "stdio" ? JSON.parse(args_) : [],
       });
     } catch {
       return setError("Enter arguments as a JSON array of strings.");
@@ -788,7 +872,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
                       {((s.auth === "auto" &&
                         ["API key required", "Authentication required", "Sign in required"].includes(r.status)) ||
                         (s.auth === "key" && r.status === "Key required")) &&
-                        button("Enter API key", () => editor({ ...r, server: { ...s, auth: "key" } }, at))}
+                        button("Enter API key", () => editor({ ...r, server: { ...s, auth: "key" } }, at, true))}
                       {button("Reconnect", () => action("connect"))}
                       {(r.status === "Connected" || r.status.includes("retrying")) &&
                         button("Disconnect", () => action("disconnect"), false, true)}
@@ -1259,183 +1343,182 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
           {tab === "servers" && edit && d && (
             <View style={card}>
               {label(edit.row?.id ? "Edit MCP" : "Add MCP", true)}
-              {field("Display name", d.displayName ?? d.name, (displayName) =>
+              {!edit.row && label('Or ask any agent: "add the calendar MCP for this workspace".')}
+              {field("Name", d.displayName ?? d.name, (displayName) =>
                 patch({ displayName, name: edit.row ? d.name : mcpId(displayName) }),
               )}
-              {label("ID · " + (d.name || "Generated from the display name"))}
-              {!edit.at && (
-                <View style={{ gap: 6 }}>
-                  {label("Who gets it")}
+              {label("ID · " + (d.name || "Made from the name"))}
+              {field("Address", d.target, (target) => patch({ target }))}
+              {label(
+                !d.target.trim()
+                  ? "A link to the MCP, or a command that runs it on this computer."
+                  : d.transport === "stdio" || !isLink(d.target)
+                    ? "Runs on this computer: " + d.target.trim()
+                    : "Connects to this link.",
+              )}
+              {whoGetsIt()}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="More options"
+                accessibilityState={{ expanded: moreOpen }}
+                onPress={() => setMoreOpen(!moreOpen)}
+                style={{ ...line, paddingVertical: 4 }}
+              >
+                <Icon name={moreOpen ? "ChevronDown" : "ChevronRight"} size={15} color={c.foregroundMuted} />
+                <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>
+                  More options: transport, arguments, sign-in method, agent instructions
+                </Text>
+              </Pressable>
+              {moreOpen && (
+                <>
+                  {label("Transport")}
                   <View style={line}>
-                    {button("Every agent", () => patch({ groups: undefined }), !d.groups)}
-                    {(data?.groups ?? []).map((g) => (
-                      <View key={g.name}>
+                    {(["auto", "http", "sse", "stdio"] as const).map((transport) => (
+                      <View key={transport}>
                         {button(
-                          groupName(g),
+                          { auto: "Auto", http: "Streamable HTTP", sse: "Legacy SSE", stdio: "Local stdio" }[transport],
                           () => {
-                            const next = d.groups?.includes(g.name)
-                              ? d.groups.filter((n) => n !== g.name)
-                              : [...(d.groups ?? []), g.name];
-                            patch({ groups: next.length ? next : undefined });
+                            if (transport === d.transport) return;
+                            if (transport !== "stdio" && d.transport !== "stdio") return patch({ transport });
+                            setKeyEnv(undefined);
+                            setSecretEnv(undefined);
+                            setChildEnv("");
+                            setKey("");
+                            setClientSecret("");
+                            setClientId(undefined);
+                            setPort("43127");
+                            patch({ transport, target: "", auth: transport === "stdio" ? "none" : "auto" });
                           },
-                          !!d.groups?.includes(g.name),
+                          d.transport === transport,
                         )}
                       </View>
                     ))}
                   </View>
+                  {d.transport === "auto" && label("Try Streamable HTTP first, then legacy SSE at the same URL.")}
+                  {d.transport === "stdio" && field("Arguments · JSON array", args, setArgs)}
+                  {d.transport === "stdio" && field("Child environment · optional JSON object", childEnv, setChildEnv)}
                   {label(
-                    d.groups
-                      ? "Only agents whose workspace or project is in " + groupTitles(d.groups).join(" or ") + "."
-                      : "Every agent on this daemon, in any project.",
+                    d.transport === "stdio"
+                      ? 'Use ${NAME} in commands, arguments or environment values. Example: {"TOKEN":"${MCP_TOKEN}"}'
+                      : "Use ${NAME} in URLs or OAuth client IDs. Keep credentials out of URLs.",
                   )}
-                </View>
-              )}
-              {label("Transport")}
-              <View style={line}>
-                {(["auto", "http", "sse", "stdio"] as const).map((transport) => (
-                  <View key={transport}>
-                    {button(
-                      { auto: "Auto", http: "Streamable HTTP", sse: "Legacy SSE", stdio: "Local stdio" }[transport],
-                      () => {
-                        if (transport === d.transport) return;
-                        if (transport !== "stdio" && d.transport !== "stdio") return patch({ transport });
-                        setKeyEnv(undefined);
-                        setSecretEnv(undefined);
-                        setChildEnv("");
-                        setKey("");
-                        setClientSecret("");
-                        setClientId(undefined);
-                        setPort("43127");
-                        patch({ transport, target: "", auth: transport === "stdio" ? "none" : "auto" });
-                      },
-                      d.transport === transport,
-                    )}
+                  {label("Variables resolve on the daemon, then in the project and global MCP Proxy .env files.")}
+                  <View style={{ gap: 6 }}>
+                    <View style={{ ...line, justifyContent: "space-between" }}>
+                      {label("Agent instructions · optional")}
+                      {label((d.instructions?.length ?? 0) + " / " + instructionLimit)}
+                    </View>
+                    <TextInput
+                      accessibilityLabel="Agent instructions"
+                      multiline
+                      maxLength={instructionLimit}
+                      placeholder="Explain when agents should use this MCP."
+                      placeholderTextColor={c.foregroundMuted}
+                      value={d.instructions ?? ""}
+                      onChangeText={(value) => patch({ instructions: value || undefined })}
+                      style={{
+                        borderRadius: 8,
+                        borderWidth: 1,
+                        borderColor: c.border,
+                        color: c.foreground,
+                        padding: 10,
+                        minHeight: 84,
+                        textAlignVertical: "top",
+                      }}
+                    />
+                    {label("Shared with agents when a session opens. Keep secrets out of this field.")}
                   </View>
-                ))}
-              </View>
-              {d.transport === "auto" && label("Try Streamable HTTP first, then legacy SSE at the same URL.")}
-              {field(d.transport === "stdio" ? "Command" : "MCP URL", d.target, (target) => patch({ target }))}
-              {d.transport === "stdio" && field("Arguments · JSON array", args, setArgs)}
-              {d.transport === "stdio" && field("Child environment · optional JSON object", childEnv, setChildEnv)}
-              {label(
-                d.transport === "stdio"
-                  ? 'Use ${NAME} in commands, arguments or environment values. Example: {"TOKEN":"${MCP_TOKEN}"}'
-                  : "Use ${NAME} in URLs or OAuth client IDs. Keep credentials out of URLs.",
-              )}
-              {label("Variables resolve on the daemon, then in the project and global MCP Proxy .env files.")}
-              <View style={{ gap: 6 }}>
-                <View style={{ ...line, justifyContent: "space-between" }}>
-                  {label("Agent instructions · optional")}
-                  {label((d.instructions?.length ?? 0) + " / " + instructionLimit)}
-                </View>
-                <TextInput
-                  accessibilityLabel="Agent instructions"
-                  multiline
-                  maxLength={instructionLimit}
-                  placeholder="Explain when agents should use this MCP."
-                  placeholderTextColor={c.foregroundMuted}
-                  value={d.instructions ?? ""}
-                  onChangeText={(value) => patch({ instructions: value || undefined })}
-                  style={{
-                    borderRadius: 8,
-                    borderWidth: 1,
-                    borderColor: c.border,
-                    color: c.foreground,
-                    padding: 10,
-                    minHeight: 84,
-                    textAlignVertical: "top",
-                  }}
-                />
-                {label("Shared with agents when a session opens. Keep secrets out of this field.")}
-              </View>
-              {label("Authentication")}
-              <View style={line}>
-                {d.transport !== "stdio" && button("Auto", () => patch({ auth: "auto" }), d.auth === "auto")}
-                {button("None", () => patch({ auth: "none" }), d.auth === "none")}
-                {button("API key", () => patch({ auth: "key" }), d.auth === "key")}
-                {d.transport !== "stdio" && button("Browser OAuth", () => patch({ auth: "oauth" }), d.auth === "oauth")}
-              </View>
-              {d.auth === "auto" &&
-                label("Try without credentials first. If required, sign in or enter an API key after saving.")}
-              {d.auth === "key" && (
-                <>
-                  {field(
-                    d.transport === "stdio" ? "Child variable name" : "Header · Authorization uses Bearer",
-                    d.header,
-                    (header) => patch({ header }),
-                  )}
+                  {label("Authentication")}
                   <View style={line}>
-                    {button("Stored key", () => setKeyEnv(undefined), keyEnv === undefined)}
-                    {button(
-                      "Environment variable",
-                      () => {
-                        setKey("");
-                        setKeyEnv(keyEnv ?? "");
-                      },
-                      keyEnv !== undefined,
-                    )}
+                    {d.transport !== "stdio" && button("Auto", () => patch({ auth: "auto" }), d.auth === "auto")}
+                    {button("None", () => patch({ auth: "none" }), d.auth === "none")}
+                    {button("API key", () => patch({ auth: "key" }), d.auth === "key")}
+                    {d.transport !== "stdio" &&
+                      button("Browser OAuth", () => patch({ auth: "oauth" }), d.auth === "oauth")}
                   </View>
-                  {keyEnv !== undefined
-                    ? field("API key variable name", keyEnv, setKeyEnv)
-                    : field("API key · leave blank to keep an existing key for this endpoint", key, setKey, true)}
-                </>
-              )}
-              {d.auth === "oauth" && (
-                <>
-                  <View style={line}>
-                    {button(
-                      "Automatic registration",
-                      () => {
-                        setClientId(undefined);
-                        setClientSecret("");
-                      },
-                      clientId === undefined,
-                    )}
-                    {button("Manual client", () => setClientId(clientId ?? ""), clientId !== undefined)}
-                  </View>
-                  {clientId !== undefined && (
+                  {d.auth === "auto" &&
+                    label("Try without credentials first. If required, sign in or enter an API key after saving.")}
+                  {d.auth === "key" && (
                     <>
-                      {field("Client ID", clientId, setClientId)}
+                      {field(
+                        d.transport === "stdio" ? "Child variable name" : "Header · Authorization uses Bearer",
+                        d.header,
+                        (header) => patch({ header }),
+                      )}
                       <View style={line}>
-                        {button("Stored secret", () => setSecretEnv(undefined), secretEnv === undefined)}
+                        {button("Stored key", () => setKeyEnv(undefined), keyEnv === undefined)}
                         {button(
                           "Environment variable",
                           () => {
-                            setClientSecret("");
-                            setSecretEnv(secretEnv ?? "");
+                            setKey("");
+                            setKeyEnv(keyEnv ?? "");
                           },
-                          secretEnv !== undefined,
+                          keyEnv !== undefined,
                         )}
                       </View>
-                      {secretEnv !== undefined
-                        ? field("Client secret variable name", secretEnv, setSecretEnv)
-                        : field(
-                            "Client secret · optional, stored only on this daemon",
-                            clientSecret ?? "",
-                            setClientSecret,
-                            true,
-                          )}
-                      {secretEnv === undefined &&
-                        edit.row?.id &&
-                        edit.row.scope === edit.at &&
-                        edit.row.server.oauthClient && (
-                          <View style={line}>
-                            {label(
-                              clientSecret === null
-                                ? "Saved secret will be cleared on save."
-                                : "Leave blank to keep the secret for the same client and endpoint.",
-                            )}
-                            {button(clientSecret === null ? "Undo" : "Clear saved secret", () =>
-                              setClientSecret(clientSecret === null ? "" : null),
-                            )}
-                          </View>
-                        )}
-                      {!data?.callback && field("Callback port", port, setPort)}
-                      {label("Register this redirect URL with your provider")}
-                      {label(d.oauthClient?.redirectUri ?? data?.callback ?? callbackUrl(Number(port)), true)}
+                      {keyEnv !== undefined
+                        ? field("API key variable name", keyEnv, setKeyEnv)
+                        : field("API key · leave blank to keep an existing key for this endpoint", key, setKey, true)}
                     </>
                   )}
-                  {label("Save, then choose a browser from Sign in.")}
+                  {d.auth === "oauth" && (
+                    <>
+                      <View style={line}>
+                        {button(
+                          "Automatic registration",
+                          () => {
+                            setClientId(undefined);
+                            setClientSecret("");
+                          },
+                          clientId === undefined,
+                        )}
+                        {button("Manual client", () => setClientId(clientId ?? ""), clientId !== undefined)}
+                      </View>
+                      {clientId !== undefined && (
+                        <>
+                          {field("Client ID", clientId, setClientId)}
+                          <View style={line}>
+                            {button("Stored secret", () => setSecretEnv(undefined), secretEnv === undefined)}
+                            {button(
+                              "Environment variable",
+                              () => {
+                                setClientSecret("");
+                                setSecretEnv(secretEnv ?? "");
+                              },
+                              secretEnv !== undefined,
+                            )}
+                          </View>
+                          {secretEnv !== undefined
+                            ? field("Client secret variable name", secretEnv, setSecretEnv)
+                            : field(
+                                "Client secret · optional, stored only on this daemon",
+                                clientSecret ?? "",
+                                setClientSecret,
+                                true,
+                              )}
+                          {secretEnv === undefined &&
+                            edit.row?.id &&
+                            edit.row.scope === edit.at &&
+                            edit.row.server.oauthClient && (
+                              <View style={line}>
+                                {label(
+                                  clientSecret === null
+                                    ? "Saved secret will be cleared on save."
+                                    : "Leave blank to keep the secret for the same client and endpoint.",
+                                )}
+                                {button(clientSecret === null ? "Undo" : "Clear saved secret", () =>
+                                  setClientSecret(clientSecret === null ? "" : null),
+                                )}
+                              </View>
+                            )}
+                          {!data?.callback && field("Callback port", port, setPort)}
+                          {label("Register this redirect URL with your provider")}
+                          {label(d.oauthClient?.redirectUri ?? data?.callback ?? callbackUrl(Number(port)), true)}
+                        </>
+                      )}
+                      {label("Save, then choose a browser from Sign in.")}
+                    </>
+                  )}
                 </>
               )}
               {!!edit.at && label("Saving trusts this definition. Keep secrets out of the URL and arguments.")}
