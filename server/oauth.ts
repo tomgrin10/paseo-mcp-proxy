@@ -193,10 +193,13 @@ export class Login implements OAuthClientProvider {
     this.complete = async (authorizationCode) => {
       this.close();
       let ok = false;
+      let reason: string | undefined;
       try {
         ok = (await auth(this, { serverUrl, authorizationCode, scope: this.scope })) === "AUTHORIZED";
-      } catch {}
-      done(ok);
+      } catch (error) {
+        reason = providerReason(error);
+      }
+      done(ok, false, ok ? undefined : reason);
       return ok;
     };
     this.decline = (reason) => done(false, false, reason);
@@ -280,4 +283,11 @@ function stateOf(value: string) {
   } catch {
     return undefined;
   }
+}
+
+// The provider's own words for a refused sign-in (its error_description), short and without a trailing period.
+export function providerReason(error: unknown) {
+  const text = error instanceof Error ? error.message.trim().replace(/\.$/, "") : "";
+  if (!text || text.length > 200 || /^(fetch failed|HTTP \d+)/i.test(text)) return undefined;
+  return "the provider said: " + text;
 }
