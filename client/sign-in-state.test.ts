@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { Row } from "../shared/contracts";
-import { offersSignIn, signInView, trustedLine } from "./sign-in-state";
+import { offersSignIn, signInView, trustedLine, trustedStep } from "./sign-in-state";
 
 const loop = "https://id.example.com/authorize?redirect_uri=" + encodeURIComponent("http://localhost:3118/callback");
 const shared =
@@ -69,4 +69,18 @@ it("offers Sign in on the MCPs screen only while signing in is the next step", (
   // A sign-in under way can be started over with a new link.
   expect(offersSignIn(row({ status: "Signing in" }))).toBe(true);
   expect(offersSignIn(row({ status: "Sign in required" }, "none"))).toBe(false);
+});
+
+it("turns a trusted MCP's trust card into its next step: the sign-in, the API key, or its status", () => {
+  expect(trustedStep(row({ status: "Sign in required" }))).toBe("signIn");
+  // A connected OAuth MCP stays a sign-in card, which then reads Connected.
+  expect(trustedStep(row({ status: "Connected" }))).toBe("signIn");
+  expect(trustedStep(row({ status: "API key required" }, "none"))).toBe("key");
+  const keyed = (status: string, keyEnv?: string) =>
+    trustedStep({ ...row({ status }, "none"), server: { ...row().server, auth: "key", keyEnv } } as Row);
+  expect(keyed("Connecting")).toBe("key");
+  expect(keyed("Connected")).toBe("status");
+  // A key read from a variable is set on the computer, not on the card.
+  expect(keyed("Connecting", "DOCS_KEY")).toBe("status");
+  expect(trustedStep(row({ status: "Connected" }, "none"))).toBe("status");
 });

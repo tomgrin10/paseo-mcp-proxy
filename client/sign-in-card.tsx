@@ -11,9 +11,23 @@ type Data = z.infer<typeof signInCard.schema>;
 
 // The card an agent puts in its chat with mcp_proxy_sign_in. Status comes from the daemon, so it stays current.
 export function SignInCard({ host, theme, item }: PluginTimelineItemProps<Data>) {
-  const { scope, name, title } = item.data;
+  return <SignInPanel host={host} theme={theme} {...item.data} />;
+}
+
+// The sign-in itself. `follow` tracks whatever link is open for the MCP, for a trust card that turned into its
+// sign-in: it holds no link of its own.
+export function SignInPanel(props: {
+  host: PluginTimelineItemProps<Data>["host"];
+  theme: PluginTimelineItemProps<Data>["theme"];
+  scope: string;
+  name: string;
+  title: string;
+  url: string;
+  follow?: boolean;
+}) {
+  const { host, theme, scope, name, title } = props;
   const c = theme.colors;
-  const [url, setUrl] = useState(item.data.url);
+  const [own, setUrl] = useState(props.url);
   const [pasted, setPasted] = useState("");
   const get = useRpc(read),
     update = useRpc(change),
@@ -27,6 +41,7 @@ export function SignInCard({ host, theme, item }: PluginTimelineItemProps<Data>)
         : 2000,
   });
   const row = query.data?.rows.find((r) => r.server.name === name && r.scope === scope);
+  const url = props.follow ? (row?.signIn ?? own) : own;
   const renew = useMutation({
     mutationFn: async () => {
       const { url } = await update({

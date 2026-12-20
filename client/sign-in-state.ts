@@ -1,4 +1,4 @@
-import { loopback, type Row } from "../shared/contracts";
+import { loopback, needsKey, type Row } from "../shared/contracts";
 
 export type SignInView = {
   text: string;
@@ -76,4 +76,11 @@ export function offersSignIn(row: Pick<Row, "status" | "server">) {
     row.status === "Authentication required" ||
     (auth === "oauth" && row.status === "Signing in")
   );
+}
+
+// What a trusted MCP's trust card turns into: the API-key ask, the sign-in, or just its status line.
+export function trustedStep(row: Row): "key" | "signIn" | "status" {
+  if (needsKey(row) || (row.server.auth === "key" && !row.server.keyEnv && row.status !== "Connected")) return "key";
+  const line = trustedLine(row);
+  return !line.connected && line.text === "Trusted" ? "signIn" : "status";
 }
