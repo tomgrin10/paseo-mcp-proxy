@@ -10,6 +10,8 @@ import {
   groupName,
   scopeKind,
   signInCard,
+  keyCard,
+  needsKey,
   trustCard,
   type change,
   type Row,
@@ -17,7 +19,7 @@ import {
 import { digest, type Store } from "./store";
 import type { ProxyRuntime } from "./proxy";
 import type { SignInAttention } from "./attention";
-import { askKey, type NextStep } from "./next-step";
+import { askKey, groupKey, type NextStep } from "./next-step";
 
 export type Capabilities = { tools?: boolean; disabledTools?: readonly string[] };
 type Agent = AgentToolContext["agent"];
@@ -159,7 +161,7 @@ export function agentTools(runtime: Runtime, taken: Set<string>, capabilities?: 
         "default) reaches every agent; group reaches agents whose workspace or project is in one of `groups`; " +
         "project reaches every workspace of this project; workspace reaches only this workspace. A project or " +
         "workspace MCP stays off until the user trusts it: they get a card in this chat when this turn ends; once " +
-        "they trust it, MCP Proxy starts its sign-in itself and messages you how it went. " +
+        "they trust it, the same card signs in (or takes its API key) and MCP Proxy messages you how it went. " +
         "Use transport http (or auto) with an HTTPS URL for remote MCPs, and auth auto or oauth when the " +
         "provider signs in through a browser; then call mcp_proxy_sign_in (not needed after a trust card). For " +
         "OAuth, list the scopes you need in scopes: without them the provider picks, often read-only. It works with " +
@@ -332,6 +334,7 @@ export function agentTools(runtime: Runtime, taken: Set<string>, capabilities?: 
             key: at,
             data: { scope: at, title, group: g.name, groupTitle: groupName(g) },
           });
+          nextStep?.asked(groupKey(at, g.name), "group", agent.id, title);
           return {
             scope: "",
             name: g.name,
@@ -341,7 +344,9 @@ export function agentTools(runtime: Runtime, taken: Set<string>, capabilities?: 
               (kind === "workspace" ? "this workspace" : "this project") +
               " in " +
               groupName(g) +
-              ". Nothing changes until they press it. New agents there get the group's MCPs after that.",
+              ". Nothing changes until they press it. MCP Proxy messages you here when they do, with the MCPs " +
+              "you can reach then. " +
+              endTurn,
           };
         }),
     }),
@@ -351,15 +356,35 @@ export function agentTools(runtime: Runtime, taken: Set<string>, capabilities?: 
       description:
         "Start the browser sign-in of an MCP. When this turn ends, the user gets a card in this chat with a button " +
         "that opens the sign-in page; the link expires in ten minutes. When the sign-in ends, MCP Proxy messages " +
-        "you here: connected with its tool count, failed with the reason, or cancelled. " +
+        "you here: connected with its tool count, failed with the reason, or cancelled. For an MCP that takes an " +
+        "API key instead, the card asks the user for the key; never ask for a key in chat. " +
         endTurn,
       input: z.object({ name: mcp, scope: where }),
       execute: ({ name, scope: kind }, { agent, paseo }) =>
         run(agent, paseo, "Sign-in", async (scope) => {
           const row = find(rt, scope, name, kind);
+          const title = row.server.displayName ?? name;
+          // It takes an API key: the user enters it on a card, and the proxy tells this agent once it connects.
+          if (needsKey(row) || (row.server.auth === "key" && row.status !== "Connected")) {
+            if (row.server.keyEnv)
+              throw Error(
+                title + " reads its API key from the variable " + row.server.keyEnv + " on this computer. Set it there",
+              );
+            nextStep?.asked(askKey(row.scope, name), "key", agent.id, title);
+            card(agent.id, { ...keyCard, key: row.scope + "\n" + name, data: { scope: row.scope, name, title } });
+            return {
+              scope: row.scope,
+              name,
+              done: "API key asked",
+              text:
+                "When this turn ends, the user gets a card in this chat to enter the API key for " +
+                title +
+                ". The key goes straight to MCP Proxy, not to you. MCP Proxy messages you here when it connects. " +
+                endTurn,
+            };
+          }
           const { url } = await apply({ action: "login", scope: row.scope, name, id: row.id }, { agent: true });
           if (!url) throw Error("No sign-in page");
-          const title = row.server.displayName ?? name;
           nextStep?.asked(askKey(row.scope, name), "signIn", agent.id, title);
           card(agent.id, { ...signInCard, key: row.scope + "\n" + name, data: { scope: row.scope, name, title, url } });
           void signIns?.asked(name, { id: row.id, agentId: agent.id, title, paste: loopback(url) });

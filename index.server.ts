@@ -8,7 +8,8 @@ import {
   read,
   change,
   attention,
-  signInCard,
+  needsKey,
+  groupName,
   trustCard,
   groupCard,
   signInLink,
@@ -20,11 +21,11 @@ import {
   workspaceScope,
 } from "./shared/contracts";
 import { Store, digest } from "./server/store";
-import { ProxyRuntime } from "./server/proxy";
+import { ProxyRuntime, projectName } from "./server/proxy";
 import { agentTools, loopback, type Capabilities } from "./server/tools";
 import { Endpoint } from "./server/endpoint";
 import { SignInAttention } from "./server/attention";
-import { NextStep, askKey, keepsTrust } from "./server/next-step";
+import { NextStep, askKey, groupKey, keepsTrust } from "./server/next-step";
 import { invokePlugin } from "./server/daemon";
 import { pluginCaller, type CallPlugin } from "./server/call-plugin/index";
 import type { AttentionReporterOptions } from "./server/call-plugin/attention";
@@ -296,7 +297,11 @@ export default function contribute(
         if (action === "disable" || action === "enable") store.setDisabled(scope, prev, action === "disable");
         if (action === "trust" && scope) {
           store.trust(store.approval(scope, prev), scope);
-          if (!by.agent) void afterTrust(scope, name);
+          // The card's one press: trust, then the sign-in page it started, for the card to open.
+          if (!by.agent) {
+            const url = await afterTrust(scope, name);
+            return url ? { url } : {};
+          }
         }
         if (action === "remove") {
           config.servers = config.servers.filter((s) => s.name !== name);
@@ -327,20 +332,59 @@ export default function contribute(
     rt.reconcile(scope);
     return {};
   }
-  server.handle(change, (input, { paseo }) => {
+  server.handle(change, async (input, { paseo }) => {
     nextStep.use(paseo);
-    return apply(input);
+    const result = await apply(input);
+    if (input.action === "setGroup" && input.group !== null) joined(input.scope, input.name);
+    return result;
   });
+  // The user put a workspace or project in a group: the agents that asked hear which MCPs they reach now.
+  function joined(scope: string, group: string) {
+    let g;
+    try {
+      g = store.groups().find((x) => x.name === group);
+    } catch {}
+    if (!g) return;
+    const where = (scopeKind(scope) === "workspace" ? "workspace " : "project ") + placeName(scope);
+    const rows = rt.effective(scope).filter((r) => !r.scope && r.server.groups?.includes(group));
+    const each = rows.map((r) => {
+      const title = r.server.displayName ?? r.server.name;
+      if (r.status === "Connected")
+        return title + " (" + r.tools.length + (r.tools.length === 1 ? " tool)" : " tools)");
+      if (needsKey(r)) return title + " (needs an API key: call mcp_proxy_sign_in)";
+      if (r.status === "Sign in required" || r.status === "Authentication required")
+        return title + " (needs a sign-in: call mcp_proxy_sign_in)";
+      return title + " (" + r.status + ")";
+    });
+    const reach = !rows.some((r) => r.status === "Connected")
+      ? ""
+      : search()
+        ? " You can reach the connected ones now through mcp_search and mcp_call."
+        : " Agents opened here from now on get their tools; this chat keeps the tools it opened with.";
+    nextStep.answered(
+      groupKey(scope, group),
+      "MCP Proxy: the user put " +
+        where +
+        " in " +
+        groupName(g) +
+        ". " +
+        (each.length ? "Its agents get " + each.join(", ") + "." : "No MCPs are limited to " + groupName(g) + " yet.") +
+        reach,
+    );
+  }
+  function placeName(scope: string) {
+    return workspaceId(scope) ? rt.workspaces.get(scope)?.name || "this workspace" : projectName(scope);
+  }
   // The user trusted an MCP an agent added: start its sign-in, with its card in that agent's chat, or tell the
   // agent it is ready. Only the first trust after the agent's request does anything.
-  async function afterTrust(scope: string, name: string) {
+  async function afterTrust(scope: string, name: string): Promise<string | undefined> {
     const key = askKey(scope, name);
     const ask = nextStep.trusted(key);
     if (!ask) return;
     rt.reconcile(scope);
     const row = rt.reconcile(scope).rows.find((r) => r.scope === scope && r.server.name === name);
     const c = row && rt.connections.get(row.id);
-    if (!row || !c) return nextStep.forget(key);
+    if (!row || !c) return void nextStep.forget(key);
     let timer: NodeJS.Timeout | number | undefined;
     await Promise.race([c.refresh(), new Promise((resolve) => (timer = setTimeout(resolve, 5000)))]);
     clearTimeout(timer);
@@ -357,35 +401,15 @@ export default function contribute(
             agentId,
             "MCP Proxy: the user trusted " + title + ", but its sign-in could not start: " + reason + ".",
           );
-        return;
+        return undefined;
       }
       rt.log(scope, name, "Sign-in started after trust");
-      const item = { ...signInCard, key: scope + "\n" + name, data: { scope, name, title, url } };
-      // Every agent that asked gets the card in its chat. One appended mid-turn folds into the tool calls, so a busy
-      // agent gets it when its turn ends.
-      for (const agentId of ask.agents) {
-        let busy = false;
-        try {
-          const found = await nextStep.api()?.agents.ref(agentId).refresh();
-          busy = found?.agent.status === "running";
-        } catch {}
-        if (busy || !nextStep.api()) card(agentId, item);
-        else
-          await nextStep
-            .api()!
-            .agents.ref(agentId)
-            .timeline.append({
-              type: "plugin",
-              id: randomUUID(),
-              kind: item.kind,
-              version: item.version,
-              data: item.data,
-            })
-            .catch(() => card(agentId, item));
-      }
+      // The trust card the agent posted turns into the sign-in in place, so no second card goes to the chat.
       void signIns.asked(name, { id: row.id, agentId: ask.agents.at(-1)!, title, paste: loopback(url) });
-      return;
+      return url;
     }
+    // It takes an API key: the trust card asks for it in place, and the agent hears once it connects.
+    if (needsKey(c)) return void nextStep.awaitKey(key);
     nextStep.forget(key);
     const text =
       "MCP Proxy: the user trusted " +
