@@ -491,8 +491,84 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
     const menu = browserMenu === r.id;
     const login = (browser: "default" | "paseo") => {
       setBrowserMenu("");
-      mutation.mutate({ scope, action: "login", id: r.id, name: s.name, browser });
+      // Signs in where the MCP is defined: an inherited MCP signs in at its own scope.
+      mutation.mutate({ scope: r.scope, action: "login", id: r.id, name: s.name, browser });
     };
+    // Any row whose status needs a sign-in offers it, its own or inherited.
+    const signIn = r.trusted && !r.disabled && offersSignIn(r) && (
+      <View style={{ zIndex: 5 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Sign in"
+          accessibilityState={{ expanded: menu }}
+          disabled={mutation.isPending}
+          onPress={() => setBrowserMenu(menu ? "" : r.id)}
+          style={{ ...line, backgroundColor: c.accent, borderRadius: 8, paddingVertical: 10, paddingHorizontal: 14 }}
+        >
+          <Text style={{ color: c.accentForeground, fontWeight: "600" }}>Sign in</Text>
+          <Icon name={menu ? "ChevronUp" : "ChevronDown"} size={15} color={c.accentForeground} />
+        </Pressable>
+        {menu && (
+          <View
+            style={{
+              position: "absolute",
+              top: "100%",
+              left: 0,
+              marginTop: 5,
+              width: 232,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: c.border,
+              backgroundColor: c.surface0,
+              padding: 5,
+              elevation: 6,
+            }}
+          >
+            {(["default", "paseo"] as const).map((browser) => {
+              const unavailable = browser === "paseo" && !canBrowse;
+              return (
+                <Pressable
+                  key={browser}
+                  accessibilityRole="button"
+                  disabled={unavailable}
+                  onPress={() => login(browser)}
+                  style={({ pressed }) => ({
+                    ...line,
+                    padding: 11,
+                    borderRadius: 6,
+                    backgroundColor: pressed ? c.border : "transparent",
+                  })}
+                >
+                  <Icon name={browser === "default" ? "ExternalLink" : "Globe"} color={c.foregroundMuted} size={16} />
+                  <Text style={{ color: unavailable ? c.foregroundMuted : c.foreground }}>
+                    {browser === "default" ? "Default web browser" : "Paseo web browser"}
+                  </Text>
+                </Pressable>
+              );
+            })}
+            {!canBrowse && label("Paseo requires the desktop app and a project on this daemon.")}
+          </View>
+        )}
+      </View>
+    );
+    const finish = r.status === "Signing in" && (
+      <>
+        {label(
+          "If the browser cannot reach the daemon, paste the full callback URL from its address bar here within ten minutes.",
+        )}
+        {/* Unmasked so a wrong paste can be seen: the code is single use and useless without this sign-in's PKCE verifier. */}
+        {field("Callback URL", callback.id === r.id ? callback.value : "", (value) => setCallback({ id: r.id, value }))}
+        {button("Finish sign-in", () =>
+          mutation.mutate({
+            scope: r.scope,
+            id: r.id,
+            name: s.name,
+            action: "finishLogin",
+            callback: callback.id === r.id ? callback.value : "",
+          }),
+        )}
+      </>
+    );
 
     const dense = compact && r.trusted && r.status !== "Signing in";
 
@@ -556,72 +632,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
                   button("Reconnect", () => action("connect"), true)
                 ) : (
                   <>
-                    {offersSignIn(r) && (
-                      <View style={{ zIndex: 5 }}>
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel="Sign in"
-                          accessibilityState={{ expanded: menu }}
-                          disabled={mutation.isPending}
-                          onPress={() => setBrowserMenu(menu ? "" : r.id)}
-                          style={{
-                            ...line,
-                            backgroundColor: c.accent,
-                            borderRadius: 8,
-                            paddingVertical: 10,
-                            paddingHorizontal: 14,
-                          }}
-                        >
-                          <Text style={{ color: c.accentForeground, fontWeight: "600" }}>Sign in</Text>
-                          <Icon name={menu ? "ChevronUp" : "ChevronDown"} size={15} color={c.accentForeground} />
-                        </Pressable>
-                        {menu && (
-                          <View
-                            style={{
-                              position: "absolute",
-                              top: "100%",
-                              left: 0,
-                              marginTop: 5,
-                              width: 232,
-                              borderRadius: 10,
-                              borderWidth: 1,
-                              borderColor: c.border,
-                              backgroundColor: c.surface0,
-                              padding: 5,
-                              elevation: 6,
-                            }}
-                          >
-                            {(["default", "paseo"] as const).map((browser) => {
-                              const unavailable = browser === "paseo" && !canBrowse;
-                              return (
-                                <Pressable
-                                  key={browser}
-                                  accessibilityRole="button"
-                                  disabled={unavailable}
-                                  onPress={() => login(browser)}
-                                  style={({ pressed }) => ({
-                                    ...line,
-                                    padding: 11,
-                                    borderRadius: 6,
-                                    backgroundColor: pressed ? c.border : "transparent",
-                                  })}
-                                >
-                                  <Icon
-                                    name={browser === "default" ? "ExternalLink" : "Globe"}
-                                    color={c.foregroundMuted}
-                                    size={16}
-                                  />
-                                  <Text style={{ color: unavailable ? c.foregroundMuted : c.foreground }}>
-                                    {browser === "default" ? "Default web browser" : "Paseo web browser"}
-                                  </Text>
-                                </Pressable>
-                              );
-                            })}
-                            {!canBrowse && label("Paseo requires the desktop app and a project on this daemon.")}
-                          </View>
-                        )}
-                      </View>
-                    )}
+                    {signIn}
                     {((s.auth === "auto" &&
                       ["API key required", "Authentication required", "Sign in required"].includes(r.status)) ||
                       (s.auth === "key" && r.status === "Key required")) &&
@@ -644,26 +655,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
                 })}
               </View>
             </View>
-            {r.status === "Signing in" && (
-              <>
-                {label(
-                  "If the browser cannot reach the daemon, paste the full callback URL from its address bar here within ten minutes.",
-                )}
-                {/* Unmasked so a wrong paste can be seen: the code is single use and useless without this sign-in's PKCE verifier. */}
-                {field("Callback URL", callback.id === r.id ? callback.value : "", (value) =>
-                  setCallback({ id: r.id, value }),
-                )}
-                {button("Finish sign-in", () =>
-                  mutation.mutate({
-                    scope,
-                    id: r.id,
-                    name: s.name,
-                    action: "finishLogin",
-                    callback: callback.id === r.id ? callback.value : "",
-                  }),
-                )}
-              </>
-            )}
+            {finish}
             {more === r.id && (
               <View style={{ ...line, justifyContent: "flex-end" }}>
                 {confirm === r.id
@@ -681,12 +673,14 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
         )}
         {tab === "servers" && !local && !overridden(r) && (
           <View style={line}>
+            {signIn}
             {button(hidden(r) ? "Restore" : "Hide for " + scopeKind(scope), () =>
               action(hidden(r) ? "restore" : "hide"),
             )}
             {button("Override", () => editor({ ...r, id: "", scope }))}
           </View>
         )}
+        {tab === "servers" && !local && !overridden(r) && finish}
       </View>
     );
   }
@@ -1028,6 +1022,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
                   )}
                 </View>
               )}
+              {label("Transport")}
               <View style={line}>
                 {(["auto", "http", "sse", "stdio"] as const).map((transport) => (
                   <View key={transport}>

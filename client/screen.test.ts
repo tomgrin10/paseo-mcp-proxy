@@ -337,6 +337,42 @@ it("shows the pasted callback address so a wrong paste can be seen", () => {
   }
 });
 
+it("offers Sign in on an inherited MCP that needs one, and signs in where it is defined", () => {
+  extra.push({
+    id: "docs",
+    scope: "",
+    trusted: true,
+    status: "Sign in required",
+    tools: [],
+    server: {
+      name: "example-docs",
+      displayName: "Docs",
+      transport: "auto",
+      target: "https://acme.example/mcp",
+      auth: "oauth",
+    },
+  });
+  try {
+    state.length = 0;
+    // The project view lists the global Docs as inherited.
+    press("Manage Alpha in /lab/project");
+    render().find((n) => n.props.accessibilityLabel === "Search MCPs")!.props.onChangeText!("Docs");
+    expect(
+      render()
+        .filter((n) => n.type === "Text")
+        .map((n) => n.props.children),
+    ).toContain("Hide for project");
+    press("Sign in");
+    mutate.mockClear();
+    press("Default web browser");
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "login", scope: "", id: "docs", name: "example-docs" }),
+    );
+  } finally {
+    extra.length = 0;
+  }
+});
+
 it("limits a global MCP to groups from the editor, or gives it to every agent", () => {
   state.length = 0;
   mutate.mockClear();
