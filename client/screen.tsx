@@ -3,7 +3,6 @@ import {
   useWorkspaces,
   getPaseoClient,
   useRpc,
-  useSettings,
   openExternalUrl,
   type PluginScreenProps,
   type PluginSidebarItemProps,
@@ -11,14 +10,12 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { useQuery, useMutation } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import { mcpIcon, normalViewIcon, compactViewIcon } from "./icons";
 import { GroupsTab, placeIcon, type Place } from "./groups";
 import { DefinitionDetails } from "./definition";
 import { offersSignIn } from "./sign-in-state";
-import { nextStep, recent, section, stepLabel, stepText, type Section } from "./list-state";
-import { defaultView, listColumns, viewSettings, type ListColumn, type View as ViewChoices } from "../shared/view";
 import {
   attention,
   change,
@@ -36,8 +33,8 @@ import {
 } from "../shared/contracts";
 
 export const SCREEN_ID = "mcp-proxy";
-// Overview's table became the MCPs list; Groups and Activity stay as they were.
 const TABS = [
+  { id: "overview", label: "Overview", icon: "Gauge" },
   { id: "servers", label: "MCPs", icon: "Server" },
   { id: "groups", label: "Groups", icon: "Users" },
   { id: "activity", label: "Activity", icon: "Activity" },
@@ -90,26 +87,19 @@ export function McpProxySidebarItem({ host, theme, currentScreen, openScreen }: 
   );
 }
 
+const columns = ["MCP", "Scope", "Status", "Tools"] as const;
+type Column = (typeof columns)[number];
+
 export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreenProps) {
-  const [tab, setTab] = useState<TabId>("servers");
-  // Sort, Compact/Normal and the chosen place are kept with the daemon; `pending` shows a choice before it's saved.
-  const settings = useSettings(viewSettings);
-  const [pending, setPending] = useState<Partial<ViewChoices>>({});
-  const view: ViewChoices = { ...defaultView, ...(settings.status === "ready" ? settings.values : {}), ...pending };
-  function choose(next: Partial<ViewChoices>) {
-    setPending({ ...pending, ...next });
-    if (settings.status === "ready") void settings.save({ ...view, ...next }, settings.revision);
-  }
-  const { sort, compact } = view;
-  const scope = view.place;
-  const setScope = (place: string) => choose({ place });
-  const [open, setOpen] = useState("");
-  const [keyFor, setKeyFor] = useState("");
+  const [tab, setTab] = useState<TabId>("overview");
+  const [sort, setSort] = useState<{ column: Column; descending: boolean }>({ column: "MCP", descending: false });
+  const [compact, setCompact] = useState(false);
+  const [titleHeight, setTitleHeight] = useState(34);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [scope, setScope] = useState("");
   const [placeSearch, setPlaceSearch] = useState("");
-  // `at` is where the MCP is saved: its own scope when the list shows every MCP.
-  const [edit, setEdit] = useState<{ row?: Row; d: Definition; at: string }>();
+  const [edit, setEdit] = useState<{ row?: Row; d: Definition }>();
   const [args, setArgs] = useState("");
   const [clientId, setClientId] = useState<string>();
   const [clientSecret, setClientSecret] = useState<string | null>("");
@@ -121,6 +111,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
   const [error, setError] = useState("");
   const [browserMenu, setBrowserMenu] = useState("");
   const [callback, setCallback] = useState({ id: "", value: "" });
+  // One group per workspace carries its name and project, which plain workspace refs don't.
   const workspaces = useWorkspaces({
     hosts: [host.id],
     where: (w) => !w.background && w.hostId === host.id,
@@ -131,11 +122,12 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
   });
   const own = workspaceId(scope) ? workspaces.find((w) => w.id === workspaceId(scope)) : undefined;
   const workspace = own ?? workspaces.find((w) => w.projectRootPath === scope) ?? workspaces[0];
+  const [more, setMore] = useState("");
   const [confirm, setConfirm] = useState("");
   const get = useRpc(read),
     update = useRpc(change);
-  // Every MCP at once, or what one chosen project or workspace gets (with Hide and Override, as before).
-  const everywhere = tab === "groups" || !scope;
+  const overview = tab === "overview";
+  const everywhere = overview || tab === "groups";
   const filter = { scope: everywhere ? "" : scope, overview: everywhere };
   const query = useQuery({
     queryKey: ["mcp-proxy", host.id, filter],
@@ -183,9 +175,8 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
   function reset() {
     setBrowserMenu("");
     setCallback({ id: "", value: "" });
+    setMore("");
     setProjectsOpen(false);
-    setKeyFor("");
-    setOpen("");
     setPlaceSearch("");
     setEdit(undefined);
     setKey("");
@@ -238,6 +229,13 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
   const pad = layout.compact ? 16 : 28;
   const card = { borderWidth: 1, borderColor: c.border, borderRadius: 12, padding: 16, gap: 12 };
   const line = { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 } as const;
+  const tableRow = {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    gap: 12,
+  } as const;
   const scopeLabel = (value: string): string => {
     const id = workspaceId(value);
     if (id) {
@@ -259,59 +257,42 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
       detail: "Workspace in " + scopeLabel(w.projectRootPath),
     })),
   ];
-  // Where an action on this row runs: the chosen place, or the MCP's own scope when the list shows every MCP.
-  const here = (r: Row) => (scope ? scope : r.scope);
-  const idle = (r: Row) => hidden(r) || elsewhere(r);
-  const placeTitle = (value: string) => (value ? scopeLabel(value) : "All MCPs");
-  // Who gets an MCP, in the words the Groups tab uses.
-  const whoGets = (r: Row) =>
-    r.scope ? [r.scope] : r.server.groups?.length ? r.server.groups.map((g) => "group:" + g) : ["everyone"];
-  const whoTitle = (who: string) =>
-    who === "everyone" ? "Everyone" : who.startsWith("group:") ? groupTitles([who.slice(6)])[0] : scopeLabel(who);
-  const addedBy = (r: Row) =>
-    scopeKind(r.scope) === "project"
-      ? "Added in " + scopeLabel(r.scope) + "'s MCP file"
-      : scopeKind(r.scope) === "workspace"
-        ? "An agent added it"
-        : "Waiting for you to trust it";
-  const tools = (r: Row) => r.tools.length + (r.tools.length === 1 ? " tool" : " tools");
-  const statusText = (r: Row) => {
-    const step = nextStep(r);
-    if (idle(r) || r.disabled) return cardStatus(r);
-    if (step) return stepText(step, r, addedBy(r));
-    return r.status === "Connected" ? "Connected · " + tools(r) : r.status;
-  };
-  const cardStatus = (r: Row) =>
-    hidden(r)
-      ? overridden(r)
-        ? "Overridden here"
-        : "Hidden here"
-      : elsewhere(r)
-        ? "Only for " + groupTitles(r.server.groups!).join(", ")
-        : r.disabled
-          ? "Disabled on this daemon"
-          : r.status;
-  const sortControls = listColumns.map((column: ListColumn) => {
+  const sortControls = columns.map((column) => {
+    const title = !overview && column === "MCP" ? "Name" : column;
     const active = sort.column === column;
     return (
       <Pressable
-        key={column}
+        key={title}
         accessibilityRole="button"
-        accessibilityLabel={"Sort by " + column}
+        accessibilityLabel={"Sort by " + title}
         accessibilityState={{ selected: active }}
         accessibilityValue={active ? { text: sort.descending ? "Descending" : "Ascending" } : undefined}
         hitSlop={5}
-        style={{ paddingHorizontal: 6, paddingVertical: 9 }}
-        onPress={() => choose({ sort: { column, descending: active ? !sort.descending : column === "Tools" } })}
+        style={overview ? { flex: column === "Tools" ? 1 : 3 } : { paddingHorizontal: 6, paddingVertical: 9 }}
+        onPress={() => setSort({ column, descending: active ? !sort.descending : column === "Tools" })}
       >
         <Text style={{ color: active ? c.accent : c.foregroundMuted, fontWeight: "600", fontSize: 13 }}>
-          {column}
+          {title}
           {active ? (sort.descending ? " ↓" : " ↑") : " ↕"}
         </Text>
       </Pressable>
     );
   });
-  // Sorts inside each section; the sections themselves stay in order.
+  const cardScope = (r: Row) =>
+    (r.scope !== scope
+      ? "Inherited"
+      : { global: "Global", project: "Project", workspace: "Workspace" }[scopeKind(scope)]) +
+    (!r.scope && r.server.groups ? " · " + groupTitles(r.server.groups).join(", ") : "");
+  const cardStatus = (r: Row) =>
+    hidden(r)
+      ? overridden(r)
+        ? "Overridden"
+        : "Hidden"
+      : elsewhere(r)
+        ? "Only for " + groupTitles(r.server.groups!).join(", ")
+        : r.status;
+  const sortScope = (r: Row) => (overview ? scopeLabel(r.scope) : cardScope(r));
+  const sortStatus = (r: Row) => (overview ? r.status : cardStatus(r));
   function compareRows(a: Row, b: Row) {
     const byName = (a.server.displayName ?? a.server.name).localeCompare(
       b.server.displayName ?? b.server.name,
@@ -320,11 +301,11 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
     );
     let order = byName;
     switch (sort.column) {
-      case "Who gets it":
-        order = whoGets(a).map(whoTitle).join().localeCompare(whoGets(b).map(whoTitle).join());
+      case "Scope":
+        order = sortScope(a).localeCompare(sortScope(b));
         break;
       case "Status":
-        order = statusText(a).localeCompare(statusText(b));
+        order = sortStatus(a).localeCompare(sortStatus(b));
         break;
       case "Tools":
         order = a.tools.length - b.tools.length;
@@ -378,7 +359,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
       />
     </View>
   );
-  function editor(row: Row | undefined, at: string) {
+  function editor(row?: Row) {
     reset();
     const d: Definition = row?.server ?? {
       name: "",
@@ -396,7 +377,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
     setClientId(d.oauthClient?.id);
     setPort(String(d.oauthClient?.port ?? 43127));
     setArgs(JSON.stringify(d.args));
-    setEdit({ row, d, at });
+    setEdit({ row, d });
     setTab("servers");
   }
   const d = edit?.d;
@@ -407,7 +388,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
     if (!d) return;
     if (!(d.displayName ?? d.name).trim()) return setError("Enter a display name.");
     if (!d.name) return setError("Include at least one letter from A to Z or a digit to generate an ID.");
-    if (!edit?.row?.id && rows.some((r) => r.scope === edit?.at && r.server.name === d.name))
+    if (!edit?.row?.id && rows.some((r) => r.scope === scope && r.server.name === d.name))
       return setError("An MCP with ID " + d.name + " already exists here. Choose a different display name.");
     if (
       d.auth === "key" &&
@@ -447,7 +428,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
     }
     if (!parsed.success) return setError(parsed.error.issues[0].message);
     mutation.mutate({
-      scope: edit?.at ?? scope,
+      scope,
       action: "save",
       name: d.name,
       id: edit?.row?.id || undefined,
@@ -501,9 +482,12 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
       </View>
     );
   }
-  // The Sign in button with its browser choice, unchanged; shown on the row when signing in is the next step.
-  function signInControl(r: Row) {
+  function serverCard(r: Row) {
     const s = r.server;
+    const local = r.scope === scope;
+    const action = (
+      action: "trust" | "disconnect" | "connect" | "login" | "remove" | "hide" | "restore" | "disable" | "enable",
+    ) => mutation.mutate({ scope, action, id: r.id, name: s.name });
     const menu = browserMenu === r.id;
     const login = (browser: "default" | "paseo") => {
       setBrowserMenu("");
@@ -546,7 +530,6 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
                 <Pressable
                   key={browser}
                   accessibilityRole="button"
-                  accessibilityLabel={browser === "default" ? "Default web browser" : "Paseo web browser"}
                   disabled={unavailable}
                   onPress={() => login(browser)}
                   style={({ pressed }) => ({
@@ -568,10 +551,6 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
         )}
       </View>
     );
-    return signIn;
-  }
-  function finishBlock(r: Row) {
-    const s = r.server;
     const finish = r.status === "Signing in" && (
       <>
         {label(
@@ -590,262 +569,121 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
         )}
       </>
     );
-    return finish;
-  }
-  function rowView(r: Row, first: boolean) {
-    const s = r.server;
-    const k = r.id + "\n" + r.scope;
-    const at = here(r);
-    const local = r.scope === at;
-    const step = idle(r) ? undefined : nextStep(r);
-    const opened = !compact || open === k;
-    const title = s.displayName ?? s.name;
-    const narrow = layout.compact;
-    const action = (
-      action: "trust" | "disconnect" | "connect" | "login" | "remove" | "hide" | "restore" | "disable" | "enable",
-    ) => mutation.mutate({ scope: at, action, id: r.id, name: s.name });
-    const tone =
-      idle(r) || r.disabled || r.status === "Disconnected"
-        ? c.foregroundMuted
-        : step
-          ? step === "address" || r.signInFailure
-            ? c.statusDanger
-            : c.statusWarning
-          : r.status === "Connected"
-            ? c.statusSuccess
-            : c.foregroundMuted;
-    const status = (
-      <Text selectable style={{ color: tone, fontSize: 13 }} numberOfLines={narrow ? 3 : 2}>
-        {statusText(r)}
-      </Text>
-    );
-    const who = (
-      <View style={{ ...line, gap: 6 }}>
-        {whoGets(r).map((w) => {
-          // A project or workspace name shows what agents there get.
-          const place = !w.startsWith("group:") && w !== "everyone" && w !== scope;
-          return (
-            <Pressable
-              key={w}
-              accessibilityRole="button"
-              accessibilityLabel={"Show what " + whoTitle(w) + " gets"}
-              disabled={!place}
-              onPress={() => {
-                reset();
-                setScope(w);
-              }}
-              style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 12, backgroundColor: c.surface1 }}
-            >
-              <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12 }}>
-                {whoTitle(w)}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-    );
-    const toggle = () => {
-      // Opening another row leaves a key being typed alone.
-      if (keyFor === k) setKeyFor("");
-      setOpen(open === k ? "" : k);
-    };
-    const rowButton =
-      step === "signIn" ? (
-        signInControl(r)
-      ) : step ? (
-        <View>
-          {button(
-            stepLabel[step],
-            () => {
-              if (step === "key") return setKeyFor(keyFor === k ? "" : k);
-              if (step === "address") return editor(r, at);
-              // Review and Finish sign-in open the row, where the definition or the callback paste is.
-              setOpen(k);
-            },
-            true,
-          )}
-        </View>
-      ) : null;
-    const facts: [string, string][] = [
-      ["Address", s.transport === "stdio" ? "Runs " + [s.target, ...s.args].join(" ") + " on this computer" : s.target],
-      ["Transport", { auto: "Auto", http: "Streamable HTTP", sse: "Legacy SSE", stdio: "Local stdio" }[s.transport]],
-      [
-        "Signs in",
-        { oauth: "With a browser sign-in", key: "With an API key", none: "No sign-in", auto: "Asks when it needs to" }[
-          s.auth
-        ],
-      ],
-      ["Tools", tools(r)],
-      [
-        "Recent",
-        recent(data?.activity ?? [], s.name, (part) => part === (r.scope || "Global")).join("\n") || "Nothing yet",
-      ],
-    ];
+
+    const dense = compact && r.trusted && r.status !== "Signing in";
+
     return (
       <View
-        key={k}
-        style={[{ borderTopWidth: first ? 0 : 1, borderColor: c.border }, browserMenu === r.id && { zIndex: 10 }]}
+        style={[
+          card,
+          dense && { ...line, paddingVertical: 7, paddingHorizontal: 12, justifyContent: "space-between" },
+          menu && { zIndex: 10 },
+        ]}
+        key={r.id}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={(opened ? "Close " : "Open ") + title}
-          accessibilityState={{ expanded: opened }}
-          disabled={!compact}
-          onPress={toggle}
-          style={{ paddingHorizontal: 16, paddingVertical: 12 }}
-        >
-          {narrow ? (
-            <View style={{ ...line, flexWrap: "nowrap" }}>
-              <View style={{ flex: 1, gap: 4, minWidth: 0 }}>
-                <View style={line}>
-                  <Text style={{ color: c.foreground, fontWeight: "600", fontSize: 15 }}>{title}</Text>
-                  {who}
-                </View>
-                {status}
-              </View>
-              {rowButton}
-            </View>
-          ) : (
-            <View style={{ ...line, flexWrap: "nowrap", gap: 14 }}>
-              <Text numberOfLines={1} style={{ color: c.foreground, fontWeight: "600", fontSize: 15, width: 190 }}>
-                {title}
-              </Text>
-              <View style={{ width: 200 }}>{who}</View>
-              <View style={{ flex: 1, minWidth: 0 }}>{status}</View>
-              {rowButton}
-              {compact && <Icon name={opened ? "ChevronUp" : "ChevronDown"} size={16} color={c.foregroundMuted} />}
-            </View>
-          )}
-        </Pressable>
-        {keyFor === k && (
-          <View style={{ ...line, flexWrap: "nowrap", paddingHorizontal: 16, paddingBottom: 12 }}>
-            <TextInput
-              accessibilityLabel={"API key for " + title}
-              placeholder={"API key for " + title}
-              placeholderTextColor={c.foregroundMuted}
-              secureTextEntry
-              autoCapitalize="none"
-              autoCorrect={false}
-              value={key}
-              onChangeText={setKey}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                borderRadius: 8,
-                borderWidth: 1,
-                borderColor: c.border,
-                color: c.foreground,
-                padding: 9,
-              }}
-            />
-            {button(
-              "Save key",
-              () =>
-                mutation.mutate({
-                  scope: r.scope,
-                  action: "save",
-                  name: s.name,
-                  id: r.id,
-                  server: { ...s, auth: "key" },
-                  key: key.trim(),
-                }),
-              true,
+        <View style={[line, dense && { flexGrow: 1, flexBasis: 300 }]}>
+          <Text
+            selectable
+            numberOfLines={dense ? 1 : undefined}
+            style={{
+              color: c.foreground,
+              fontSize: dense ? 14 : 16,
+              fontWeight: "600",
+              flexShrink: 1,
+              maxWidth: "100%",
+            }}
+          >
+            {s.displayName ?? s.name}
+          </Text>
+          {!dense && s.displayName && s.displayName !== s.name && label(s.name)}
+          {label((dense ? r.tools.length + " tools" : s.transport.toUpperCase()) + " · " + cardScope(r))}
+          <Text
+            style={{
+              color:
+                hidden(r) || elsewhere(r) || r.disabled
+                  ? c.foregroundMuted
+                  : r.status === "Connected"
+                    ? c.statusSuccess
+                    : c.statusWarning,
+            }}
+          >
+            {cardStatus(r)}
+          </Text>
+        </View>
+        {!dense && r.trusted && label(s.target + " · " + s.auth + " · " + r.tools.length + " tools")}
+        {!r.trusted && (
+          <>
+            <DefinitionDetails d={s} colors={c} />
+            {label(
+              scopeKind(r.scope) === "project"
+                ? "Trust lets it use the daemon variables it reads. Check them and the project MCP Proxy .env first."
+                : "Trust lets it use the daemon variables it reads.",
             )}
-          </View>
+            {button("Trust this definition", () => action("trust"), true)}
+          </>
         )}
-        {opened && (
-          <View style={{ paddingHorizontal: 16, paddingBottom: 16, gap: 10, marginLeft: narrow ? 0 : 204 }}>
-            {r.trusted &&
-              facts.map(([name, value]) => (
-                <View key={name} style={{ flexDirection: "row", gap: 12 }}>
-                  <Text style={{ color: c.foregroundMuted, fontSize: 13, width: 76 }}>{name}</Text>
-                  <Text selectable style={{ color: c.foreground, fontSize: 13, flex: 1 }}>
-                    {value}
-                  </Text>
-                </View>
-              ))}
-            {!r.trusted && (
-              <>
-                <DefinitionDetails d={s} colors={c} />
-                {label(
-                  scopeKind(r.scope) === "project"
-                    ? "Trust lets it use the daemon variables it reads. Check them and the project MCP Proxy .env first."
-                    : "Trust lets it use the daemon variables it reads.",
-                )}
-                <View style={line}>{button("Trust this definition", () => action("trust"), true)}</View>
-              </>
-            )}
-            {local && r.trusted && (
-              <View style={{ ...line, justifyContent: "space-between" }}>
-                <View style={line}>
-                  {r.disabled ? (
-                    button("Enable", () => action("enable"), true)
-                  ) : r.status === "Disconnected" ? (
-                    button("Reconnect", () => action("connect"), true)
-                  ) : (
-                    <>
-                      {step === "finish" && signInControl(r)}
-                      {((s.auth === "auto" &&
-                        ["API key required", "Authentication required", "Sign in required"].includes(r.status)) ||
-                        (s.auth === "key" && r.status === "Key required")) &&
-                        button("Enter API key", () => editor({ ...r, server: { ...s, auth: "key" } }, at))}
-                      {button("Reconnect", () => action("connect"))}
-                      {(r.status === "Connected" || r.status.includes("retrying")) &&
-                        button("Disconnect", () => action("disconnect"), false, true)}
-                    </>
-                  )}
-                </View>
-                <View style={line}>
-                  {button("Edit", () => editor(r, at))}
-                  {confirm === r.id
-                    ? button("Cancel", () => setConfirm(""))
-                    : !r.disabled && button("Disable on this daemon", () => action("disable"))}
-                  {button(
-                    confirm === r.id ? "Confirm removal" : "Remove",
-                    () => (confirm === r.id ? action("remove") : setConfirm(r.id)),
-                    false,
-                    true,
-                  )}
-                </View>
-              </View>
-            )}
-            {!local && !overridden(r) && (
+        {tab === "servers" && local && r.trusted && (
+          <>
+            <View style={{ ...line, justifyContent: "space-between" }}>
               <View style={line}>
-                {step === "finish" && signInControl(r)}
-                {button(hidden(r) ? "Restore" : "Hide for " + scopeKind(scope), () =>
-                  action(hidden(r) ? "restore" : "hide"),
+                {r.disabled ? (
+                  button("Enable", () => action("enable"), true)
+                ) : r.status === "Disconnected" ? (
+                  button("Reconnect", () => action("connect"), true)
+                ) : (
+                  <>
+                    {signIn}
+                    {((s.auth === "auto" &&
+                      ["API key required", "Authentication required", "Sign in required"].includes(r.status)) ||
+                      (s.auth === "key" && r.status === "Key required")) &&
+                      button(
+                        "Enter API key",
+                        () => editor({ ...r, server: { ...s, auth: "key" } }),
+                        ["Key required", "API key required"].includes(r.status),
+                      )}
+                    {button("Reconnect", () => action("connect"))}
+                    {(r.status === "Connected" || r.status.includes("retrying")) &&
+                      button("Disconnect", () => action("disconnect"), false, true)}
+                  </>
                 )}
-                {button("Override", () => editor({ ...r, id: "", scope }, scope))}
+              </View>
+              <View style={line}>
+                {button("Edit", () => editor(r))}
+                {button(more === r.id ? "Less ▴" : "More ▾", () => {
+                  setConfirm("");
+                  setMore(more === r.id ? "" : r.id);
+                })}
+              </View>
+            </View>
+            {finish}
+            {more === r.id && (
+              <View style={{ ...line, justifyContent: "flex-end" }}>
+                {confirm === r.id
+                  ? button("Cancel", () => setConfirm(""))
+                  : !r.disabled && button("Disable on this daemon", () => action("disable"))}
+                {button(
+                  confirm === r.id ? "Confirm removal" : "Remove",
+                  () => (confirm === r.id ? action("remove") : setConfirm(r.id)),
+                  false,
+                  true,
+                )}
               </View>
             )}
-            {(local || !overridden(r)) && finishBlock(r)}
+          </>
+        )}
+        {tab === "servers" && !local && !overridden(r) && (
+          <View style={line}>
+            {signIn}
+            {button(hidden(r) ? "Restore" : "Hide for " + scopeKind(scope), () =>
+              action(hidden(r) ? "restore" : "hide"),
+            )}
+            {button("Override", () => editor({ ...r, id: "", scope }))}
           </View>
         )}
+        {tab === "servers" && !local && !overridden(r) && finish}
       </View>
     );
   }
-  const shown = matches;
-  const bySection = (name: Section) => shown.filter((r) => section(r, idle(r)) === name).sort(compareRows);
-  const needs = bySection("needs");
-  const working = bySection("working");
-  const off = bySection("off");
-  const fileErrors = data?.errors ?? [];
-  const box = (children: ReactNode) => (
-    <View style={{ borderWidth: 1, borderColor: c.border, borderRadius: 12, backgroundColor: c.surface0 }}>
-      {children}
-    </View>
-  );
-  const heading = (title: string, count: number) => (
-    <Text style={{ color: c.foregroundMuted, fontSize: 12, fontWeight: "600", letterSpacing: 0.6, marginTop: 8 }}>
-      {title.toUpperCase() + "  ·  " + count}
-    </Text>
-  );
-  const counts = data
-    ? [
-        working.length + " working",
-        needs.length + fileErrors.length ? needs.length + fileErrors.length + " need you" : "",
-      ].filter(Boolean)
-    : [];
   return (
     <View style={{ flex: 1, backgroundColor: theme.colors.surface0 }}>
       <View
@@ -871,31 +709,41 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
             <Icon icon={{ svg: mcpIcon }} size={26} color="#FFFFFF" />
           </View>
           <View style={{ flex: 1, gap: 2 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <View
+              onLayout={({ nativeEvent }) => setTitleHeight(nativeEvent.layout.height)}
+              style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}
+            >
               <Text style={{ color: c.foreground, fontSize: layout.compact ? 20 : 24, fontWeight: "700" }}>
                 MCP Proxy
               </Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Add MCP"
+                accessibilityLabel={"Choose global, project or workspace, " + scopeLabel(scope)}
+                accessibilityState={{ expanded: projectsOpen }}
                 disabled={mutation.isPending}
-                onPress={() => editor(undefined, scope)}
+                onPress={() => setProjectsOpen((open) => !open)}
                 style={{
                   ...line,
+                  flexWrap: "nowrap",
+                  maxWidth: "50%",
+                  flexShrink: 1,
                   borderRadius: 18,
+                  borderWidth: 1,
+                  borderColor: c.accent,
                   backgroundColor: c.accent,
-                  paddingHorizontal: 14,
-                  paddingVertical: 8,
+                  paddingHorizontal: 12,
+                  paddingVertical: 7,
                 }}
               >
-                <Icon name="Plus" size={15} color={c.accentForeground} />
-                <Text style={{ color: c.accentForeground, fontWeight: "600" }}>Add MCP</Text>
+                <Icon name={placeIcon(scope)} size={16} color={c.accentForeground} />
+                <Text numberOfLines={1} ellipsizeMode="middle" style={{ flexShrink: 1, color: c.accentForeground }}>
+                  {scopeLabel(scope)}
+                </Text>
+                <Icon name={projectsOpen ? "ChevronUp" : "ChevronDown"} size={14} color={c.accentForeground} />
               </Pressable>
             </View>
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
-              {counts.length
-                ? counts.join("  ·  ")
-                : "Connect MCPs once and share their tools across agents and projects."}
+              Connect MCPs once and share their tools across agents and projects.
             </Text>
           </View>
         </View>
@@ -948,163 +796,9 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
           alignSelf: "center",
         }}
       >
-        <View style={{ gap: 14 }}>
+        <View style={{ gap: compact && tab === "servers" && !edit ? 8 : 16 }}>
           {tab === "servers" && !edit && (
-            <View style={{ ...line, justifyContent: "space-between", zIndex: 20 }}>
-              <View style={{ zIndex: 20 }}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={"Choose a project or workspace, " + placeTitle(scope)}
-                  accessibilityState={{ expanded: projectsOpen }}
-                  disabled={mutation.isPending}
-                  onPress={() => setProjectsOpen((open) => !open)}
-                  style={{
-                    ...line,
-                    flexWrap: "nowrap",
-                    maxWidth: 260,
-                    borderRadius: 18,
-                    borderWidth: 1,
-                    borderColor: scope ? c.accent : c.border,
-                    paddingHorizontal: 12,
-                    paddingVertical: 7,
-                  }}
-                >
-                  <Icon
-                    name={scope ? placeIcon(scope) : "Layers"}
-                    size={15}
-                    color={scope ? c.accent : c.foregroundMuted}
-                  />
-                  <Text numberOfLines={1} ellipsizeMode="middle" style={{ flexShrink: 1, color: c.foreground }}>
-                    {placeTitle(scope)}
-                  </Text>
-                  <Icon name={projectsOpen ? "ChevronUp" : "ChevronDown"} size={14} color={c.foregroundMuted} />
-                </Pressable>
-                {projectsOpen && (
-                  <View style={{ position: "absolute", top: "100%", left: 0, marginTop: 6, zIndex: 20 }}>
-                    <View
-                      style={{
-                        alignSelf: "flex-start",
-                        width: 340,
-                        backgroundColor: c.surface0,
-                        flexShrink: 1,
-                        elevation: 6,
-                        shadowColor: "#000",
-                        shadowOpacity: 0.22,
-                        shadowRadius: 12,
-                        shadowOffset: { width: 0, height: 5 },
-                        maxWidth: "100%",
-                        borderWidth: 1,
-                        borderColor: c.border,
-                        borderRadius: 12,
-                        padding: 4,
-                      }}
-                    >
-                      <View style={{ padding: 6 }}>
-                        <TextInput
-                          accessibilityLabel="Search projects and workspaces"
-                          placeholder="Search projects and workspaces"
-                          placeholderTextColor={c.foregroundMuted}
-                          autoCapitalize="none"
-                          autoCorrect={false}
-                          value={placeSearch}
-                          onChangeText={setPlaceSearch}
-                          style={{
-                            height: 34,
-                            paddingHorizontal: 10,
-                            borderRadius: 8,
-                            borderWidth: 1,
-                            borderColor: c.border,
-                            color: c.foreground,
-                            fontSize: 14,
-                          }}
-                        />
-                      </View>
-                      <ScrollView style={{ maxHeight: layout.compact ? 220 : 340 }}>
-                        {[
-                          ...new Set([
-                            "",
-                            scope,
-                            ...(data?.projects ?? []),
-                            // Workspaces with their own MCPs or group first; the search reaches every workspace.
-                            ...Object.keys(data?.workspaces ?? {}),
-                            ...(placeSearch.trim() ? places.map((p) => p.scope) : []),
-                          ]),
-                        ]
-                          .filter((value) => {
-                            const term = placeSearch.trim().toLowerCase();
-                            return !term || placeTitle(value).toLowerCase().includes(term);
-                          })
-                          .slice(0, 60)
-                          .map((value) => {
-                            const selected = value === scope;
-                            const g =
-                              value &&
-                              data?.groups?.find((g) =>
-                                workspaceId(value)
-                                  ? g.workspaces.includes(workspaceId(value)!)
-                                  : g.projects.includes(value),
-                              );
-                            return (
-                              <Pressable
-                                key={value || "global"}
-                                accessibilityRole="button"
-                                accessibilityLabel={placeTitle(value)}
-                                accessibilityState={{ selected }}
-                                onPress={() => {
-                                  setProjectsOpen(false);
-                                  if (!selected) {
-                                    reset();
-                                    setScope(value);
-                                    setSearch("");
-                                  }
-                                }}
-                                style={({ pressed }) => ({
-                                  ...line,
-                                  flexWrap: "nowrap",
-                                  paddingHorizontal: 12,
-                                  paddingVertical: 11,
-                                  borderRadius: 8,
-                                  backgroundColor: pressed ? c.border : "transparent",
-                                })}
-                              >
-                                <Icon
-                                  name={placeIcon(value)}
-                                  color={selected ? c.accent : c.foregroundMuted}
-                                  size={16}
-                                />
-                                <View style={{ flex: 1, minWidth: 0 }}>
-                                  <Text
-                                    numberOfLines={1}
-                                    style={{
-                                      color: selected ? c.accent : c.foreground,
-                                      fontWeight: selected ? "600" : "400",
-                                    }}
-                                  >
-                                    {placeTitle(value)}
-                                  </Text>
-                                  {!!value && (
-                                    <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12 }}>
-                                      {(workspaceId(value)
-                                        ? "Workspace in " +
-                                          scopeLabel(
-                                            data?.workspaces?.[value]?.project ??
-                                              workspaces.find((w) => w.id === workspaceId(value))?.projectRootPath ??
-                                              "",
-                                          )
-                                        : "Project") + (g ? " · " + groupName(g) : "")}
-                                    </Text>
-                                  )}
-                                </View>
-                                {selected && <Icon name="Check" color={c.accent} size={16} />}
-                              </Pressable>
-                            );
-                          })}
-                        {query.isPending && label("Loading projects…")}
-                      </ScrollView>
-                    </View>
-                  </View>
-                )}
-              </View>
+            <View style={{ ...line, justifyContent: "space-between" }}>
               <View style={line}>{sortControls}</View>
               <View
                 style={{
@@ -1178,7 +872,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
                       accessibilityRole="button"
                       accessibilityLabel={mode + " view"}
                       accessibilityState={{ selected }}
-                      onPress={() => choose({ compact: dense })}
+                      onPress={() => setCompact(dense)}
                       style={{ width: 40, height: 30, alignItems: "center", justifyContent: "center" }}
                     >
                       <Icon
@@ -1192,68 +886,106 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
               </View>
             </View>
           )}
-          {[error, query.error?.message].map((e, i) =>
+          {[error, query.error?.message, ...(data?.errors ?? [])].map((e, i) =>
             e ? (
               <Text key={i} style={{ color: c.statusDanger }}>
                 {e}
               </Text>
             ) : null,
           )}
-          {tab === "servers" && !edit && !!scope && data && (
-            <View style={{ ...card, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
-              <Icon name={placeIcon(scope)} size={17} color={c.foregroundMuted} />
-              <View style={{ flex: 1, minWidth: 200, gap: 8 }}>
-                {label("What agents in " + placeTitle(scope) + " get", true)}
-                {placeGroup()}
+          {overview && (
+            <>
+              <View style={{ ...line, justifyContent: "space-between" }}>
+                {label(
+                  query.isPending
+                    ? "Loading MCPs…"
+                    : rows.filter((r) => r.status === "Connected").length +
+                        " of " +
+                        rows.filter((r) => !r.disabled).length +
+                        " enabled MCPs connected",
+                  true,
+                )}
               </View>
-              {button("Show all", () => {
-                reset();
-                setScope("");
-              })}
-            </View>
-          )}
-          {tab === "servers" && !edit && !data && label("Loading MCPs…")}
-          {tab === "servers" && !edit && data && !rows.length && !fileErrors.length && label("No MCPs configured.")}
-          {tab === "servers" && !edit && data && term && !matches.length && label("No matching MCPs.")}
-          {tab === "servers" && !edit && data && (needs.length > 0 || fileErrors.length > 0) && (
-            <>
-              {heading("Needs you", needs.length + fileErrors.length)}
-              {box(
-                <>
-                  {needs.map((r, i) => rowView(r, i === 0))}
-                  {fileErrors.map((e, i) => (
-                    <View
-                      key={e}
-                      style={{
-                        ...line,
-                        flexWrap: "nowrap",
-                        gap: 10,
-                        paddingHorizontal: 16,
-                        paddingVertical: 13,
-                        borderTopWidth: needs.length || i ? 1 : 0,
-                        borderColor: c.border,
-                      }}
-                    >
-                      <Icon name="FileWarning" size={16} color={c.statusDanger} />
-                      <Text selectable style={{ color: c.foreground, fontSize: 13, flex: 1 }}>
-                        {e}
-                      </Text>
-                    </View>
-                  ))}
-                </>,
-              )}
-            </>
-          )}
-          {tab === "servers" && !edit && data && working.length > 0 && (
-            <>
-              {heading("Working", working.length)}
-              {box(working.map((r, i) => rowView(r, i === 0)))}
-            </>
-          )}
-          {tab === "servers" && !edit && data && off.length > 0 && (
-            <>
-              {heading(scope ? "Not used here" : "Turned off", off.length)}
-              {box(off.map((r, i) => rowView(r, i === 0)))}
+              <View style={{ ...card, padding: 0, gap: 0, overflow: "hidden" }}>
+                <ScrollView horizontal contentContainerStyle={{ flexGrow: 1 }}>
+                  <View style={{ minWidth: 570, flex: 1 }}>
+                    <View style={tableRow}>{sortControls}</View>
+                    {[...rows].sort(compareRows).map((r) => (
+                      <Pressable
+                        key={r.id}
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          "Manage " + (r.server.displayName ?? r.server.name) + " in " + (r.scope || "Global")
+                        }
+                        onPress={() => {
+                          reset();
+                          setScope(r.scope);
+                          setSearch(r.server.displayName ?? r.server.name);
+                          setTab("servers");
+                        }}
+                        style={{ ...tableRow, borderTopWidth: 1, borderTopColor: c.border }}
+                      >
+                        <View style={{ flex: 3, gap: 3 }}>
+                          <Text style={{ color: c.foreground, fontWeight: "600" }}>
+                            {r.server.displayName ?? r.server.name}
+                          </Text>
+                          <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>
+                            {r.server.transport.toUpperCase()}
+                          </Text>
+                        </View>
+                        <View style={{ flex: 3, alignItems: "flex-start" }}>
+                          <View
+                            style={{
+                              ...line,
+                              flexWrap: "nowrap",
+                              gap: 5,
+                              paddingHorizontal: 9,
+                              paddingVertical: 4,
+                              borderRadius: 14,
+                              borderWidth: 1,
+                              borderColor: r.scope || r.server.groups ? c.border : c.accent,
+                              maxWidth: "100%",
+                            }}
+                          >
+                            <Icon
+                              name={!r.scope && r.server.groups ? "Users" : placeIcon(r.scope)}
+                              color={r.scope || r.server.groups ? c.foregroundMuted : c.accent}
+                              size={13}
+                            />
+                            <Text
+                              style={{
+                                flexShrink: 1,
+                                fontSize: 12,
+                                fontWeight: "600",
+                                color: r.scope || r.server.groups ? c.foreground : c.accent,
+                              }}
+                            >
+                              {!r.scope && r.server.groups
+                                ? groupTitles(r.server.groups).join(", ")
+                                : scopeLabel(r.scope)}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text
+                          style={{
+                            flex: 3,
+                            color:
+                              r.status === "Connected"
+                                ? c.statusSuccess
+                                : r.status === "Disabled"
+                                  ? c.foregroundMuted
+                                  : c.statusWarning,
+                          }}
+                        >
+                          {r.status}
+                        </Text>
+                        <Text style={{ flex: 1, color: c.foreground }}>{r.tools.length}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </ScrollView>
+                {data && !rows.length && <View style={{ padding: 16 }}>{label("No MCPs configured.")}</View>}
+              </View>
             </>
           )}
           {tab === "servers" && edit && d && (
@@ -1263,7 +995,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
                 patch({ displayName, name: edit.row ? d.name : mcpId(displayName) }),
               )}
               {label("ID · " + (d.name || "Generated from the display name"))}
-              {!edit.at && (
+              {!scope && (
                 <View style={{ gap: 6 }}>
                   {label("Who gets it")}
                   <View style={line}>
@@ -1417,7 +1149,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
                           )}
                       {secretEnv === undefined &&
                         edit.row?.id &&
-                        edit.row.scope === edit.at &&
+                        edit.row.scope === scope &&
                         edit.row.server.oauthClient && (
                           <View style={line}>
                             {label(
@@ -1438,7 +1170,7 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
                   {label("Save, then choose a browser from Sign in.")}
                 </>
               )}
-              {!!edit.at && label("Saving trusts this definition. Keep secrets out of the URL and arguments.")}
+              {!!scope && label("Saving trusts this definition. Keep secrets out of the URL and arguments.")}
               <View
                 style={{
                   ...line,
@@ -1470,10 +1202,16 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
                   }}
                 >
                   <Icon name="Check" size={16} color="white" />
-                  <Text style={{ color: "white", fontWeight: "700" }}>{edit.at ? "Save and trust" : "Save"}</Text>
+                  <Text style={{ color: "white", fontWeight: "700" }}>{scope ? "Save and trust" : "Save"}</Text>
                 </Pressable>
               </View>
             </View>
+          )}
+          {!edit && tab === "servers" && !!scope && data && placeGroup()}
+          {!edit && tab === "servers" && data && term && !matches.length && label("No matching MCPs.")}
+          {!edit && tab === "servers" && matches.sort(compareRows).map(serverCard)}
+          {!edit && tab === "servers" && (
+            <View style={{ marginTop: matches.length ? 16 : 0 }}>{button("Add MCP", () => editor(), true)}</View>
           )}
           {tab === "groups" && (
             <GroupsTab
@@ -1506,6 +1244,139 @@ export function McpProxyScreen({ theme, layout, host, navigation }: PluginScreen
               : label("No recent activity."))}
         </View>
       </ScrollView>
+      {projectsOpen && (
+        <View
+          style={{
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            left: 0,
+            right: 0,
+            zIndex: 10,
+            paddingHorizontal: pad,
+            paddingTop: pad + titleHeight + 6,
+          }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close project list"
+            onPress={() => setProjectsOpen(false)}
+            style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: 0 }}
+          />
+          <View
+            style={{
+              alignSelf: "flex-end",
+              width: 340,
+              backgroundColor: c.surface0,
+              flexShrink: 1,
+              elevation: 6,
+              shadowColor: "#000",
+              shadowOpacity: 0.22,
+              shadowRadius: 12,
+              shadowOffset: { width: 0, height: 5 },
+              maxWidth: "100%",
+              borderWidth: 1,
+              borderColor: c.border,
+              borderRadius: 12,
+              padding: 4,
+            }}
+          >
+            <View style={{ padding: 6 }}>
+              <TextInput
+                accessibilityLabel="Search projects and workspaces"
+                placeholder="Search projects and workspaces"
+                placeholderTextColor={c.foregroundMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                value={placeSearch}
+                onChangeText={setPlaceSearch}
+                style={{
+                  height: 34,
+                  paddingHorizontal: 10,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: c.border,
+                  color: c.foreground,
+                  fontSize: 14,
+                }}
+              />
+            </View>
+            <ScrollView style={{ maxHeight: layout.compact ? 220 : 340 }}>
+              {[
+                ...new Set([
+                  "",
+                  scope,
+                  ...(data?.projects ?? []),
+                  // Workspaces with their own MCPs or group first; the search reaches every workspace.
+                  ...Object.keys(data?.workspaces ?? {}),
+                  ...(placeSearch.trim() ? places.map((p) => p.scope) : []),
+                ]),
+              ]
+                .filter((value) => {
+                  const term = placeSearch.trim().toLowerCase();
+                  return !term || scopeLabel(value).toLowerCase().includes(term);
+                })
+                .slice(0, 60)
+                .map((value) => {
+                  const selected = value === scope;
+                  const g =
+                    value &&
+                    data?.groups?.find((g) =>
+                      workspaceId(value) ? g.workspaces.includes(workspaceId(value)!) : g.projects.includes(value),
+                    );
+                  return (
+                    <Pressable
+                      key={value || "global"}
+                      accessibilityRole="button"
+                      accessibilityLabel={scopeLabel(value)}
+                      accessibilityState={{ selected }}
+                      onPress={() => {
+                        setProjectsOpen(false);
+                        if (!selected) {
+                          reset();
+                          setScope(value);
+                          setSearch("");
+                        }
+                      }}
+                      style={({ pressed }) => ({
+                        ...line,
+                        flexWrap: "nowrap",
+                        paddingHorizontal: 12,
+                        paddingVertical: 11,
+                        borderRadius: 8,
+                        backgroundColor: pressed ? c.border : "transparent",
+                      })}
+                    >
+                      <Icon name={placeIcon(value)} color={selected ? c.accent : c.foregroundMuted} size={16} />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text
+                          numberOfLines={1}
+                          style={{ color: selected ? c.accent : c.foreground, fontWeight: selected ? "600" : "400" }}
+                        >
+                          {scopeLabel(value)}
+                        </Text>
+                        {!!value && (
+                          <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12 }}>
+                            {(workspaceId(value)
+                              ? "Workspace in " +
+                                scopeLabel(
+                                  data?.workspaces?.[value]?.project ??
+                                    workspaces.find((w) => w.id === workspaceId(value))?.projectRootPath ??
+                                    "",
+                                )
+                              : "Project") + (g ? " · " + groupName(g) : "")}
+                          </Text>
+                        )}
+                      </View>
+                      {selected && <Icon name="Check" color={c.accent} size={16} />}
+                    </Pressable>
+                  );
+                })}
+              {query.isPending && label("Loading projects…")}
+            </ScrollView>
+          </View>
+        </View>
+      )}
     </View>
   );
 }
