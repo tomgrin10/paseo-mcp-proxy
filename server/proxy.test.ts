@@ -676,14 +676,14 @@ it("searches and calls tools in search mode, including servers connected after t
   const found = JSON.parse((await search.execute({ query: "repeat word" }, context)).text!);
   expect(found.map((t: { name: string }) => t.name)).toEqual(["acme_echo", "acme_reverse"]);
   expect(found[0]).toMatchObject({ mcp: "acme", description: "Repeat a word" });
-  expect(found[0].inputSchema.properties.word).toBeDefined();
+  expect(found[0].inputSchema).toBeUndefined();
   expect((await call.execute({ name: "acme_reverse", arguments: { word: "abc" } }, context)).text).toContain("cba");
   expect((await call.execute({ name: "acme_missing", arguments: {} }, context)).isError).toBe(true);
   store.write("", { servers: [d], disabled: [] });
   expect((await rt.session("", new Set())).tools.map((t) => t.name)).toEqual(["acme_echo", "acme_reverse"]);
   store.write("", { servers: [d], disabled: [], toolMode: "search" });
   const reopened = await rt.session(scope, new Set(["mcp_call"]));
-  expect(reopened.instructions).toEqual([]);
+  expect(reopened.instructions.join("\n")).toContain("not in ToolSearch");
   expect(reopened.tools.map((t) => t.name)).toEqual(["mcp_search"]);
   expect(reopened.tools[0].description).toContain("MCP acme: Use for words.");
   store.write("", { servers: [{ ...d, disabledTools: ["reverse"] }], disabled: [], toolMode: "search" });
@@ -708,4 +708,94 @@ it("names a broken project file in words, with its line, and never its full path
   mkdirSync(join(store.path(""), ".."), { recursive: true });
   writeFileSync(store.path(""), "{ nope");
   expect(rt.reconcile("").errors[0]).toMatch(/^Your global MCP file has a mistake near line 1\./);
+});
+
+async function searchFixture() {
+  const { rt, store, scope } = setup();
+  const mcp = new McpServer({ name: "fixture", version: "1" });
+  mcp.registerTool(
+    "list_tickets",
+    {
+      description: "List tickets in a queue.\nSupports paging and filters by state.",
+      inputSchema: { queue: z.string(), state: z.string().optional() },
+    },
+    ({ queue }) => ({
+      content: [{ type: "text", text: Array.from({ length: 60 }, (_, i) => queue + " ticket " + (i + 1)).join("\n") }],
+    }),
+  );
+  mcp.registerTool(
+    "get_ticket",
+    { description: "Get one ticket. " + "x".repeat(300), inputSchema: { id: z.string() } },
+    ({ id }) => ({ content: [{ type: "text", text: "ticket " + id }] }),
+  );
+  const http = new StreamableHTTPServerTransport({ sessionIdGenerator: () => "session" });
+  await mcp.connect(http);
+  cleanup.push(() => mcp.close());
+  const target = await listen(createServer((req, res) => http.handleRequest(req, res)));
+  const d = definition.parse({ name: "desk", transport: "http", target });
+  store.write("", { servers: [d], disabled: [], toolMode: "search" });
+  const [search, call] = (await rt.session(scope, new Set())).tools;
+  return { search, call, scope };
+}
+
+it("mcp_search lists one-line descriptions and gives the input schema only on an exact name or schema: true", async () => {
+  const { search } = await searchFixture();
+  const found = JSON.parse((await search.execute({ query: "ticket" }, context)).text!);
+  expect(found.map((t: { name: string }) => t.name).sort()).toEqual(["desk_get_ticket", "desk_list_tickets"]);
+  for (const t of found) {
+    expect(t.inputSchema).toBeUndefined();
+    expect(t.description).not.toContain("\n");
+    expect(t.description.length).toBeLessThanOrEqual(160);
+  }
+  const listed = found.find((t: { name: string }) => t.name === "desk_list_tickets");
+  expect(listed.description).toBe("List tickets in a queue.");
+  const exact = JSON.parse((await search.execute({ query: "desk_list_tickets" }, context)).text!);
+  expect(exact[0].name).toBe("desk_list_tickets");
+  expect(exact[0].inputSchema.properties.queue).toBeDefined();
+  expect(exact[0].description).toContain("Supports paging");
+  expect(exact.slice(1).every((t: { inputSchema?: unknown }) => t.inputSchema === undefined)).toBe(true);
+  const all = JSON.parse((await search.execute({ query: "ticket", schema: true }, context)).text!);
+  expect(all.every((t: { inputSchema?: unknown }) => t.inputSchema)).toBe(true);
+});
+
+it("mcp_call caps the result at maxBytes and says how much was cut", async () => {
+  const { call } = await searchFixture();
+  const full = await call.execute({ name: "desk_list_tickets", arguments: { queue: "q" } }, context);
+  const cut = await call.execute({ name: "desk_list_tickets", arguments: { queue: "q" }, maxBytes: 100 }, context);
+  expect(cut.isError).toBe(false);
+  const [head, note] = cut.text!.split("\n[cut:");
+  expect(Buffer.byteLength(head)).toBeLessThanOrEqual(100);
+  expect(head.startsWith("q ticket 1\nq ticket 2")).toBe(true);
+  expect(note).toMatch(/showed \d+ of \d+ bytes/);
+  expect(note).toContain("saveTo");
+  const small = await call.execute({ name: "desk_get_ticket", arguments: { id: "7" }, maxBytes: 500 }, context);
+  expect(small.text).toBe("ticket 7");
+  expect(full.text).toContain("q ticket 60");
+});
+
+it("mcp_call saves the full result with saveTo and returns the path, size and first lines", async () => {
+  const { call, scope } = await searchFixture();
+  const args = { queue: "q" };
+  const saved = await call.execute({ name: "desk_list_tickets", arguments: args, saveTo: "out/tickets.txt" }, context);
+  const file = join(scope, "out", "tickets.txt");
+  const body = readFileSync(file, "utf8");
+  expect(body.split("\n")).toHaveLength(60);
+  expect(saved.isError).toBe(false);
+  expect(saved.text).toContain(file);
+  expect(saved.text).toContain(Buffer.byteLength(body) + " bytes");
+  expect(saved.text).toContain("q ticket 20");
+  expect(saved.text).not.toContain("q ticket 21");
+  const tmp = mkdtempSync(join(tmpdir(), "proxy-save-"));
+  cleanup.push(() => rmSync(tmp, { recursive: true, force: true }));
+  const one = { name: "desk_get_ticket", arguments: { id: "9" } };
+  const abs = await call.execute({ ...one, saveTo: join(tmp, "t.txt") }, context);
+  expect(abs.isError).toBe(false);
+  expect(readFileSync(join(tmp, "t.txt"), "utf8")).toBe("ticket 9");
+  const outside = await call.execute({ ...one, saveTo: "/etc/proxy-test.txt" }, context);
+  expect(outside.isError).toBe(true);
+  expect(outside.text).toContain("saveTo");
+  symlinkSync("/etc/hostname", join(tmp, "link.txt"));
+  expect((await call.execute({ ...one, saveTo: join(tmp, "link.txt") }, context)).isError).toBe(true);
+  symlinkSync("/etc", join(tmp, "dir"));
+  expect((await call.execute({ ...one, saveTo: join(tmp, "dir", "x.txt") }, context)).isError).toBe(true);
 });

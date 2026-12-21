@@ -1,4 +1,7 @@
 import { setTimeout, clearTimeout } from "node:timers";
+import { lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -9,6 +12,54 @@ import { Callbacks } from "./oauth";
 import { ConfigFileError, digest, Store, type WorkspaceInfo } from "./store";
 
 const searchLimit = 10;
+const descriptionLimit = 160;
+const headLines = 20;
+const headBytes = 4000;
+// Added to the system prompt in search mode, so agents look here before deciding an MCP tool is missing.
+export const searchInstructions =
+  "MCP tools from MCP Proxy are not in ToolSearch: find them with mcp_search and run them with mcp_call. When an MCP tool looks missing, run mcp_search before deciding it is unavailable. For big results, give mcp_call saveTo (a file to read or grep) or maxBytes.";
+
+// The first line of a tool description, kept short.
+function oneLine(description: string) {
+  const line = description.trim().split("\n")[0].trim();
+  return line.length > descriptionLimit ? line.slice(0, descriptionLimit - 1) + "…" : line;
+}
+// A result as plain text: text blocks as they are, any other block as JSON.
+function plainText(result: { text: string; structuredContent?: unknown }, upstream?: CallToolResult) {
+  const content = upstream?.content;
+  if (Array.isArray(content) && content.length)
+    return content.map((b) => (b.type === "text" ? b.text : JSON.stringify(b))).join("\n");
+  if (result.structuredContent !== undefined) return JSON.stringify(result.structuredContent);
+  return result.text;
+}
+// The longest start of text that fits in max bytes, never splitting a character.
+function cutBytes(text: string, max: number) {
+  const bytes = Buffer.from(text);
+  if (bytes.length <= max) return text;
+  let end = max;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString();
+}
+function inside(path: string, root: string) {
+  const r = relative(root, path);
+  return r === "" || (!r.startsWith("..") && !isAbsolute(r));
+}
+// saveTo writes only inside the agent's project folder or the temp folder, and never through a link.
+function savePath(saveTo: string, scope: string) {
+  const roots = [scope, tmpdir()].filter((r) => r && isAbsolute(r));
+  const path = isAbsolute(saveTo) || !scope ? resolve(saveTo) : resolve(scope, saveTo);
+  const where = "saveTo must be inside the project folder or " + tmpdir();
+  if (!roots.some((r) => inside(path, r))) throw new Error(where + ".");
+  mkdirSync(dirname(path), { recursive: true });
+  const real = realpathSync(dirname(path));
+  if (!roots.some((r) => inside(join(real, "x"), realpathSync(r)))) throw new Error(where + ", not behind a link.");
+  let link = false;
+  try {
+    link = lstatSync(path).isSymbolicLink();
+  } catch {}
+  if (link) throw new Error("saveTo must not be a link.");
+  return path;
+}
 
 // A project's short name: the last folder of its path.
 export function projectName(scope: string) {
@@ -245,6 +296,27 @@ export class ProxyRuntime {
       return { isError: true, text: "MCP call failed or cancelled." };
     }
   }
+  // mcp_call's saveTo and maxBytes: the full result goes to the file, a capped part to the agent.
+  shape(result: { text: string; structuredContent?: unknown; isError: boolean }, path?: string, maxBytes?: number) {
+    const text = plainText(result, this.upstream.get(result));
+    const total = Buffer.byteLength(text);
+    if (path !== undefined) {
+      try {
+        writeFileSync(path, text, { mode: 0o600 });
+      } catch {
+        return { isError: true, text: "Could not write saveTo; the result was not saved." };
+      }
+      const lines = text.split("\n");
+      const head = cutBytes(lines.slice(0, headLines).join("\n"), maxBytes ?? headBytes);
+      const saved = `Saved ${total} bytes (${text ? lines.length : 0} lines) to ${path}.`;
+      return { isError: result.isError, text: head ? saved + "\nFirst lines:\n" + head : saved };
+    }
+    const shown = cutBytes(text, maxBytes!);
+    const kept = Buffer.byteLength(shown);
+    if (kept === total) return { isError: result.isError, text };
+    const note = `\n[cut: showed ${kept} of ${total} bytes; pass saveTo for the full result]`;
+    return { isError: result.isError, text: shown + note };
+  }
   // Resolved on every call so servers connected after the session opened are usable.
   available(rows: Row[]) {
     return rows.flatMap((r) => {
@@ -272,44 +344,86 @@ export class ProxyRuntime {
         description: [
           "Find tools of the connected MCP servers by keyword. Returns up to " +
             searchLimit +
-            " matches with name, MCP, description and input schema. Run one with mcp_call.",
+            " matches with name, MCP and a one-line description. Search an exact tool name, or pass schema: true, for the full description and input schema. Run one with mcp_call.",
           ...guidance,
         ].join("\n"),
         input: z.object({
-          query: z.string().describe("Keywords matched against tool names, MCP IDs and descriptions."),
+          query: z
+            .string()
+            .describe("Keywords matched against tool names, MCP IDs and descriptions, or an exact tool name."),
+          schema: z.boolean().optional().describe("Include every match's full description and input schema."),
         }),
         execute: async (input) => {
-          const terms = (input as { query: string }).query.toLowerCase().split(/\W+/).filter(Boolean);
+          const { query, schema } = input as { query: string; schema?: boolean };
+          const exact = query.trim();
+          const terms = query.toLowerCase().split(/\W+/).filter(Boolean);
           const matches = this.available(await this.ready(scope, groups))
             .map((m) => {
               const text = [m.name, m.mcp, m.tool.description ?? ""].join(" ").toLowerCase();
-              return { m, score: terms.filter((t) => text.includes(t)).length };
+              return {
+                m,
+                score: terms.filter((t) => text.includes(t)).length + (m.name === exact ? searchLimit * 100 : 0),
+              };
             })
             .filter((x) => x.score || !terms.length)
             .sort((a, b) => b.score - a.score)
             .slice(0, searchLimit)
-            .map(({ m }) => ({
-              name: m.name,
-              mcp: m.mcp,
-              description: m.tool.description ?? "",
-              inputSchema: m.tool.inputSchema,
-            }));
+            .map(({ m }) =>
+              schema || m.name === exact
+                ? { name: m.name, mcp: m.mcp, description: m.tool.description ?? "", inputSchema: m.tool.inputSchema }
+                : { name: m.name, mcp: m.mcp, description: oneLine(m.tool.description ?? "") },
+            );
           return { text: matches.length ? JSON.stringify(matches) : "No matching MCP tools." };
         },
       },
       {
         name: "mcp_call",
-        description: "Call an MCP tool by the name mcp_search returned.",
-        input: z.object({ name: z.string(), arguments: z.record(z.string(), z.unknown()).default({}) }),
+        description:
+          "Call an MCP tool by the name mcp_search returned. For big results, saveTo writes the full result to a file and returns its path, size and first lines; maxBytes caps what comes back.",
+        input: z.object({
+          name: z.string(),
+          arguments: z.record(z.string(), z.unknown()).default({}),
+          saveTo: z
+            .string()
+            .min(1)
+            .optional()
+            .describe(
+              "File for the full result, in the project folder (relative paths start there) or the temp folder.",
+            ),
+          maxBytes: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .describe("Most bytes of the result to return; the rest is cut."),
+        }),
         execute: async (input, { signal }) => {
-          const { name, arguments: args } = input as { name: string; arguments: Record<string, unknown> };
+          const {
+            name,
+            arguments: args,
+            saveTo,
+            maxBytes,
+          } = input as {
+            name: string;
+            arguments: Record<string, unknown>;
+            saveTo?: string;
+            maxBytes?: number;
+          };
           const m = this.available(await this.ready(scope, groups)).find((m) => m.name === name);
           if (!m) return { isError: true, text: "MCP tool unavailable. Search again." };
-          return this.invoke(scope, m.c, m.tool.name, args, signal, via);
+          let path: string | undefined;
+          try {
+            path = saveTo === undefined ? undefined : savePath(saveTo, scope);
+          } catch (error) {
+            return { isError: true, text: (error as Error).message };
+          }
+          const result = await this.invoke(scope, m.c, m.tool.name, args, signal, via);
+          if (path === undefined && maxBytes === undefined) return result;
+          return this.shape(result, path, maxBytes);
         },
       },
     ];
-    return { tools: tools.filter((t) => !taken.has(t.name)), instructions: [] };
+    return { tools: tools.filter((t) => !taken.has(t.name)), instructions: [searchInstructions] };
   }
   async session(scope: string, taken: Set<string>, via = "", mode = this.toolMode(), groups?: string[]) {
     if (mode === "search") return this.search(scope, taken, via, groups);
