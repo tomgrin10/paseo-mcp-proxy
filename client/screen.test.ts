@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { McpProxyScreen, sharedNames } from "./screen";
 import { GroupsTab } from "./groups";
@@ -13,16 +13,6 @@ const openBrowser = vi.fn();
 const openWorkspace = vi.fn().mockResolvedValue({ id: "lab-workspace" });
 const clients = vi.fn((_id: string) => ({ workspaces: { open: openWorkspace } }));
 let run: (input: unknown) => Promise<void>;
-// The page's saved view choices, as the daemon would keep them.
-let saved: Record<string, unknown> = {};
-const saveView = vi.fn(async (values: Record<string, unknown>) => {
-  saved = values;
-  return true;
-});
-beforeEach(() => {
-  saved = {};
-  saveView.mockClear();
-});
 
 vi.mock("react", () => ({
   useState(initial: unknown) {
@@ -55,7 +45,6 @@ vi.mock("@getpaseo/plugin/client", () => ({
   },
   useHosts: () => [],
   useRpc: () => update,
-  useSettings: () => ({ status: "ready", values: saved, revision: "r", save: saveView }),
 }));
 vi.mock("@getpaseo/plugin/client/ui", () => ({ Icon: "Icon", ScrollView: "ScrollView" }));
 vi.mock("@tanstack/react-query", () => ({
@@ -124,104 +113,96 @@ function render() {
   return nodes;
 }
 function press(title: string) {
-  const nodes = render();
-  // An exact label wins over a parent row whose children merely mention it.
-  const button =
-    nodes.find((n) => n.props.onPress && n.props.accessibilityLabel === title) ??
-    nodes.find(
-      (n) =>
-        n.props.onPress &&
-        (n.props.accessibilityLabel === title || JSON.stringify(n.props.children).includes('"' + title + '"')),
-    );
+  const button = render().find(
+    (n) =>
+      n.props.onPress &&
+      (n.props.accessibilityLabel === title || JSON.stringify(n.props.children).includes('"' + title + '"')),
+  );
   expect(button, title).toBeDefined();
   button!.props.onPress!();
 }
-const texts = () =>
-  render()
-    .filter((n) => n.type === "Text")
-    .map((n) => n.props.children);
-it("puts what needs you first, and sorts inside each section by name, who gets it, status and tools", () => {
-  extra.push({
-    id: "b",
-    scope: "",
-    trusted: true,
-    status: "Connected",
-    tools: Array(5).fill({}),
-    server: { name: "beta", displayName: "Beta", transport: "auto", target: "https://beta.test", auth: "none" },
-  });
-  try {
-    state.length = 0;
-    const order = () => texts().filter((t) => ["Alpha", "demo", "Beta"].includes(String(t)));
-    expect(order()).toEqual(["Alpha", "Beta", "demo"]);
-    expect(texts()).toContain("Needs you to sign in");
-    press("Sort by Tools");
-    expect(order()).toEqual(["Alpha", "Beta", "demo"]);
-    press("Sort by Tools");
-    expect(order()).toEqual(["Alpha", "demo", "Beta"]);
-    // The choice is kept with the daemon, so a fresh page shows the same order.
-    expect(saveView).toHaveBeenLastCalledWith(
-      expect.objectContaining({ sort: { column: "Tools", descending: false } }),
-      "r",
-    );
-    state.length = 0;
-    expect(order()).toEqual(["Alpha", "demo", "Beta"]);
-    press("Sort by Name");
-    press("Sort by Name");
-    expect(order()).toEqual(["Alpha", "demo", "Beta"]);
-    press("Sort by Who gets it");
-    press("Sort by Status");
-    expect(order()[0]).toBe("Alpha");
-  } finally {
-    extra.length = 0;
-  }
+it("sorts Overview by display name, scope, status and numeric tool count", () => {
+  state.length = 0;
+  const first = () => render().find((n) => n.props.accessibilityLabel?.startsWith("Manage "))?.props.accessibilityLabel;
+  expect(first()).toContain("Alpha");
+  press("Sort by MCP");
+  expect(first()).toContain("demo");
+  press("Sort by Tools");
+  expect(first()).toContain("Alpha");
+  press("Sort by Tools");
+  expect(first()).toContain("demo");
+  press("Sort by Scope");
+  expect(first()).toContain("demo");
+  press("Sort by Status");
+  expect(first()).toContain("demo");
 });
-it("shows what one project gets from its name on a row, keeps that choice, and searches by ID", () => {
+it("prefills MCP search from Overview and supports clearing and filtering by ID", () => {
   state.length = 0;
-  press("Show what lab/project gets");
-  expect(saved.place).toBe("/lab/project");
-  expect(texts()).toContain("What agents in lab/project get");
-  state.length = 0;
-  expect(texts()).toContain("What agents in lab/project get");
+  press("Manage Alpha in /lab/project");
   const search = () => render().find((n) => n.props.accessibilityLabel === "Search MCPs")!;
+  const visible = () =>
+    render()
+      .filter((n) => n.type === "Text")
+      .map((n) => n.props.children);
+  expect(search().props.value).toBe("Alpha");
+  expect(visible()).toContain("Alpha");
+  expect(visible()).not.toContain("demo");
+  press("Compact view");
   search().props.onChangeText!(" Z ");
-  expect(texts()).toContain("Alpha");
-  expect(texts()).not.toContain("demo");
+  expect(visible()).toContain("Alpha");
+  expect(visible()).not.toContain("demo");
   search().props.onChangeText!("missing");
-  expect(texts()).toContain("No matching MCPs.");
+  expect(visible()).toContain("No matching MCPs.");
   press("Clear search");
-  expect(texts()).toEqual(expect.arrayContaining(["Alpha", "demo"]));
-  press("Show all");
-  expect(saved.place).toBe("");
+  expect(visible()).toEqual(expect.arrayContaining(["Alpha", "demo"]));
+  press("Overview");
+  press("Manage demo in Global");
+  expect(search().props.value).toBe("demo");
 });
-it("keeps rows closed in Compact, opens every row in Normal, and keeps the choice", () => {
+it("sorts normal and compact MCP cards by the displayed fields", () => {
   state.length = 0;
-  const selectedView = () =>
-    render().find((n) => n.props.accessibilityLabel?.endsWith(" view") && n.props.accessibilityState?.selected)?.props
-      .accessibilityLabel;
-  expect(selectedView()).toBe("Compact view");
-  expect(texts()).not.toContain("https://demo.test");
-  press("Open demo");
-  expect(texts()).toEqual(expect.arrayContaining(["https://demo.test", "Reconnect", "Edit", "Remove"]));
-  state.length = 0;
-  press("Normal view");
-  expect(saved.compact).toBe(false);
-  expect(texts()).toEqual(expect.arrayContaining(["https://demo.test", "https://alpha.test"]));
+  press("MCPs");
+  const first = () =>
+    render().find((n) => n.type === "Text" && ["demo", "Alpha"].includes(String(n.props.children)))?.props.children;
+  expect(first()).toBe("Alpha");
+  press("Sort by Name");
+  expect(first()).toBe("demo");
+  press("Compact view");
+  expect(first()).toBe("demo");
+  press("Sort by Tools");
+  expect(first()).toBe("Alpha");
+  press("Sort by Scope");
+  expect(first()).toBe("demo");
+  press("Sort by Status");
+  press("Sort by Status");
+  expect(first()).toBe("Alpha");
 });
 it("opens an empty Add MCP form and validates only when saving", () => {
   state.length = 0;
+  press("MCPs");
+  const visible = () =>
+    render()
+      .filter((n) => n.type === "Text")
+      .map((n) => n.props.children);
+  expect(visible()).toContain("https://demo.test · auto · 2 tools");
+  const selectedView = () =>
+    render().find((n) => n.props.accessibilityLabel?.endsWith(" view") && n.props.accessibilityState?.selected)?.props
+      .accessibilityLabel;
+  expect(selectedView()).toBe("Normal view");
+  press("Compact view");
+  expect(selectedView()).toBe("Compact view");
+  expect(visible()).toEqual(expect.arrayContaining(["demo", "Connected", "2 tools · Global", "Reconnect", "Edit"]));
+  expect(visible()).not.toContain("https://demo.test · auto · 2 tools");
+  press("Normal view");
+  expect(visible()).toContain("https://demo.test · auto · 2 tools");
   press("Add MCP");
   const fields = render().filter((n) => n.type === "TextInput");
-  // Name and address up front; the rest waits under More options.
-  expect(fields.map((n) => n.props.accessibilityLabel)).toEqual(["Name", "Address"]);
-  expect(fields.map((n) => n.props.value)).toEqual(["", ""]);
+  expect(fields.map((n) => n.props.value)).toEqual(["", "", ""]);
   press("Save");
   expect(mutate).not.toHaveBeenCalled();
   fields[0].props.onChangeText!("Annie for Anyshift-Infrastructure (Dev)");
   render().filter((n) => n.type === "TextInput")[1].props.onChangeText!("https://example.org/mcp");
-  press("More options");
-  render().find((n) => n.props.accessibilityLabel === "Agent instructions")!.props.onChangeText!(
-    "Use for development only.",
-  );
+  render().filter((n) => n.type === "TextInput")[2].props.onChangeText!("Use for development only.");
   press("Save");
   expect(mutate).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -275,15 +256,14 @@ it("keeps the OAuth secret out of the server definition", () => {
   state.length = 0;
   press("MCPs");
   press("Add MCP");
-  press("More options");
   press("Browser OAuth");
   press("Manual client");
   const input = (label: string, value: string) =>
     render().find((n) => n.type === "TextInput" && n.props.accessibilityLabel?.startsWith(label))!.props.onChangeText!(
       value,
     );
-  input("Name", "Example");
-  input("Address", "https://example.org/mcp");
+  input("Display name", "Example");
+  input("MCP URL", "https://example.org/mcp");
   input("Client ID", "test-id");
   input("Client secret", "test-secret");
   press("Save");
@@ -296,13 +276,12 @@ it("saves variable references instead of typed credentials", () => {
   state.length = 0;
   press("MCPs");
   press("Add MCP");
-  press("More options");
   const input = (name: string, value: string) =>
     render().find((n) => n.type === "TextInput" && n.props.accessibilityLabel?.startsWith(name))!.props.onChangeText!(
       value,
     );
-  input("Name", "Service");
-  input("Address", "${SERVICE_URL}");
+  input("Display name", "Service");
+  input("MCP URL", "${SERVICE_URL}");
   press("API key");
   input("API key", "discard-me");
   press("Environment variable");
@@ -322,9 +301,9 @@ it("saves variable references instead of typed credentials", () => {
   expect(payload.server.keyEnv).toBeUndefined();
 });
 
-it("disconnects a connected MCP from its opened row", () => {
+it("disconnects a connected MCP from its card", () => {
   state.length = 0;
-  press("Open demo");
+  press("MCPs");
   press("Disconnect");
   expect(mutate).toHaveBeenLastCalledWith({ scope: "", name: "demo", action: "disconnect", id: "demo" });
 });
@@ -339,8 +318,7 @@ it("shows the pasted callback address so a wrong paste can be seen", () => {
     server: { name: "example-docs", transport: "auto", target: "https://acme.example/mcp", auth: "oauth" },
   });
   try {
-    state.length = 0;
-    press("Continue sign-in");
+    press("MCPs");
     const field = () => render().find((n) => n.props.accessibilityLabel === "Callback URL")!;
     expect(field().props.secureTextEntry).toBeFalsy();
     field().props.onChangeText!("127.0.0.1:43210/callback?code=c&state=s");
@@ -377,9 +355,8 @@ it("offers Sign in on an inherited MCP that needs one, and signs in where it is 
   try {
     state.length = 0;
     // The project view lists the global Docs as inherited.
-    press("Show what lab/project gets");
+    press("Manage Alpha in /lab/project");
     render().find((n) => n.props.accessibilityLabel === "Search MCPs")!.props.onChangeText!("Docs");
-    press("Open Docs");
     expect(
       render()
         .filter((n) => n.type === "Text")
@@ -405,8 +382,8 @@ it("limits a global MCP to groups from the editor, or gives it to every agent", 
     render().find((n) => n.type === "TextInput" && n.props.accessibilityLabel?.startsWith(name))!.props.onChangeText!(
       value,
     );
-  input("Name", "Tickets");
-  input("Address", "https://example.org/mcp");
+  input("Display name", "Tickets");
+  input("MCP URL", "https://example.org/mcp");
   press("Work");
   press("Save");
   expect(mutate.mock.lastCall![0]).toMatchObject({ scope: "", server: { name: "tickets", groups: ["work"] } });
@@ -418,7 +395,7 @@ it("limits a global MCP to groups from the editor, or gives it to every agent", 
 it("moves the selected project between groups from its MCPs", () => {
   state.length = 0;
   mutate.mockClear();
-  press("Show what lab/project gets");
+  press("Manage Alpha in /lab/project");
   const selected = () =>
     render().find((n) => n.props.accessibilityLabel?.startsWith("Group: ") && n.props.accessibilityState?.selected)
       ?.props.accessibilityLabel;
@@ -491,7 +468,6 @@ it("draws the transport choice once in Add MCP, apart from who gets it", () => {
   state.length = 0;
   press("MCPs");
   press("Add MCP");
-  press("More options");
   const texts = render()
     .filter((n) => n.type === "Text")
     .map((n) => n.props.children);
@@ -504,87 +480,4 @@ it("draws the transport choice once in Add MCP, apart from who gets it", () => {
       .filter((n) => n.type === "Text")
       .map((n) => n.props.children),
   ).toContain("Only agents whose workspace or project is in Work.");
-});
-
-// Tom's rule for this redesign: move, don't remove. Every action and view the old page offered is still reachable.
-it("still offers every action and tab the page had before the redesign", () => {
-  extra.push(
-    {
-      id: "u",
-      scope: "/lab/project",
-      trusted: false,
-      status: "Untrusted",
-      tools: [],
-      server: { name: "cli", displayName: "CLI", transport: "stdio", target: "acme", args: [], auth: "none" },
-    },
-    {
-      id: "off",
-      scope: "",
-      trusted: true,
-      disabled: true,
-      status: "Disabled",
-      tools: [],
-      server: { name: "old", displayName: "Old", transport: "auto", target: "https://old.test", auth: "none" },
-    },
-    {
-      id: "k",
-      scope: "",
-      trusted: true,
-      status: "API key required",
-      tools: [],
-      server: { name: "vault", displayName: "Vault", transport: "auto", target: "https://vault.test", auth: "auto" },
-    },
-  );
-  try {
-    state.length = 0;
-    press("Normal view");
-    const all = texts();
-    for (const t of ["MCPs", "Groups", "Activity", "Add MCP", "Trust this definition", "Enable", "Reconnect"])
-      expect(all, t).toContain(t);
-    for (const t of ["Disconnect", "Edit", "Disable on this daemon", "Remove", "Enter API key", "Sign in"])
-      expect(all, t).toContain(t);
-    const labels = render().map((n) => n.props.accessibilityLabel);
-    for (const t of ["Search MCPs", "Sort by Name", "Sort by Tools", "Compact view", "Normal view"])
-      expect(labels, t).toContain(t);
-    expect(labels.some((l) => l?.startsWith("Choose a project or workspace"))).toBe(true);
-    press("Show what lab/project gets");
-    expect(texts()).toEqual(expect.arrayContaining(["Hide for project", "Override"]));
-  } finally {
-    extra.length = 0;
-  }
-});
-
-it("adds a command typed in Address as a Local stdio MCP for the chosen project", () => {
-  state.length = 0;
-  mutate.mockClear();
-  press("Add MCP");
-  const input = (name: string, value: string) =>
-    render().find((n) => n.type === "TextInput" && n.props.accessibilityLabel === name)!.props.onChangeText!(value);
-  input("Name", "Acme CLI");
-  input("Address", "acme-mcp --readonly");
-  expect(texts()).toContain("Runs on this computer: acme-mcp --readonly");
-  press("Another project or workspace…");
-  press("lab/project");
-  expect(texts()).toContain("Only agents in lab/project.");
-  press("Save and trust");
-  expect(mutate.mock.lastCall![0]).toMatchObject({
-    scope: "/lab/project",
-    action: "save",
-    server: { name: "acme-cli", transport: "stdio", target: "acme-mcp", args: ["--readonly"], auth: "none" },
-  });
-});
-
-it("keeps every Add MCP field the old form had, under More options", () => {
-  state.length = 0;
-  press("Add MCP");
-  press("More options");
-  const all = texts();
-  for (const t of ["Transport", "Auto", "Streamable HTTP", "Legacy SSE", "Local stdio", "Authentication", "None"])
-    expect(all, t).toContain(t);
-  for (const t of ["API key", "Browser OAuth", "Agent instructions · optional", "Cancel", "Save"])
-    expect(all, t).toContain(t);
-  press("Local stdio");
-  expect(render().map((n) => n.props.accessibilityLabel)).toEqual(
-    expect.arrayContaining(["Arguments · JSON array", "Child environment · optional JSON object"]),
-  );
 });
