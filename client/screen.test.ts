@@ -211,17 +211,12 @@ it("opens an empty Add MCP form and validates only when saving", () => {
   state.length = 0;
   press("Add MCP");
   const fields = render().filter((n) => n.type === "TextInput");
-  // Name and address up front; the rest waits under More options.
-  expect(fields.map((n) => n.props.accessibilityLabel)).toEqual(["Name", "Address"]);
-  expect(fields.map((n) => n.props.value)).toEqual(["", ""]);
+  expect(fields.map((n) => n.props.value)).toEqual(["", "", ""]);
   press("Save");
   expect(mutate).not.toHaveBeenCalled();
   fields[0].props.onChangeText!("Annie for Anyshift-Infrastructure (Dev)");
   render().filter((n) => n.type === "TextInput")[1].props.onChangeText!("https://example.org/mcp");
-  press("More options");
-  render().find((n) => n.props.accessibilityLabel === "Agent instructions")!.props.onChangeText!(
-    "Use for development only.",
-  );
+  render().filter((n) => n.type === "TextInput")[2].props.onChangeText!("Use for development only.");
   press("Save");
   expect(mutate).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -275,15 +270,14 @@ it("keeps the OAuth secret out of the server definition", () => {
   state.length = 0;
   press("MCPs");
   press("Add MCP");
-  press("More options");
   press("Browser OAuth");
   press("Manual client");
   const input = (label: string, value: string) =>
     render().find((n) => n.type === "TextInput" && n.props.accessibilityLabel?.startsWith(label))!.props.onChangeText!(
       value,
     );
-  input("Name", "Example");
-  input("Address", "https://example.org/mcp");
+  input("Display name", "Example");
+  input("MCP URL", "https://example.org/mcp");
   input("Client ID", "test-id");
   input("Client secret", "test-secret");
   press("Save");
@@ -296,13 +290,12 @@ it("saves variable references instead of typed credentials", () => {
   state.length = 0;
   press("MCPs");
   press("Add MCP");
-  press("More options");
   const input = (name: string, value: string) =>
     render().find((n) => n.type === "TextInput" && n.props.accessibilityLabel?.startsWith(name))!.props.onChangeText!(
       value,
     );
-  input("Name", "Service");
-  input("Address", "${SERVICE_URL}");
+  input("Display name", "Service");
+  input("MCP URL", "${SERVICE_URL}");
   press("API key");
   input("API key", "discard-me");
   press("Environment variable");
@@ -405,8 +398,8 @@ it("limits a global MCP to groups from the editor, or gives it to every agent", 
     render().find((n) => n.type === "TextInput" && n.props.accessibilityLabel?.startsWith(name))!.props.onChangeText!(
       value,
     );
-  input("Name", "Tickets");
-  input("Address", "https://example.org/mcp");
+  input("Display name", "Tickets");
+  input("MCP URL", "https://example.org/mcp");
   press("Work");
   press("Save");
   expect(mutate.mock.lastCall![0]).toMatchObject({ scope: "", server: { name: "tickets", groups: ["work"] } });
@@ -491,7 +484,6 @@ it("draws the transport choice once in Add MCP, apart from who gets it", () => {
   state.length = 0;
   press("MCPs");
   press("Add MCP");
-  press("More options");
   const texts = render()
     .filter((n) => n.type === "Text")
     .map((n) => n.props.children);
@@ -552,39 +544,4 @@ it("still offers every action and tab the page had before the redesign", () => {
   } finally {
     extra.length = 0;
   }
-});
-
-it("adds a command typed in Address as a Local stdio MCP for the chosen project", () => {
-  state.length = 0;
-  mutate.mockClear();
-  press("Add MCP");
-  const input = (name: string, value: string) =>
-    render().find((n) => n.type === "TextInput" && n.props.accessibilityLabel === name)!.props.onChangeText!(value);
-  input("Name", "Acme CLI");
-  input("Address", "acme-mcp --readonly");
-  expect(texts()).toContain("Runs on this computer: acme-mcp --readonly");
-  press("Another project or workspace…");
-  press("lab/project");
-  expect(texts()).toContain("Only agents in lab/project.");
-  press("Save and trust");
-  expect(mutate.mock.lastCall![0]).toMatchObject({
-    scope: "/lab/project",
-    action: "save",
-    server: { name: "acme-cli", transport: "stdio", target: "acme-mcp", args: ["--readonly"], auth: "none" },
-  });
-});
-
-it("keeps every Add MCP field the old form had, under More options", () => {
-  state.length = 0;
-  press("Add MCP");
-  press("More options");
-  const all = texts();
-  for (const t of ["Transport", "Auto", "Streamable HTTP", "Legacy SSE", "Local stdio", "Authentication", "None"])
-    expect(all, t).toContain(t);
-  for (const t of ["API key", "Browser OAuth", "Agent instructions · optional", "Cancel", "Save"])
-    expect(all, t).toContain(t);
-  press("Local stdio");
-  expect(render().map((n) => n.props.accessibilityLabel)).toEqual(
-    expect.arrayContaining(["Arguments · JSON array", "Child environment · optional JSON object"]),
-  );
 });
