@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { ErrorCode, McpError, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { ErrorCode, McpError, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { callLimit, toolPrefix, toolName, workspaceId, type Row } from "../shared/contracts";
 import { EnvironmentError } from "./environment";
 import { Connection, type SignInEvent } from "./connection";
@@ -59,6 +59,22 @@ function savePath(saveTo: string, scope: string) {
   } catch {}
   if (link) throw new Error("saveTo must not be a link.");
   return path;
+}
+
+// Turning an upstream schema into zod is slow, and the endpoint makes a session for every request. So each is turned
+// once, when first needed, and kept with the tool as its MCP listed it: a new listing brings new objects.
+const inputs = new WeakMap<Tool, z.ZodType>();
+function inputOf(tool: Tool) {
+  let input = inputs.get(tool);
+  if (input) return input;
+  try {
+    input = z.fromJSONSchema(tool.inputSchema as Parameters<typeof z.fromJSONSchema>[0]);
+    z.toJSONSchema(input);
+  } catch {
+    input = z.looseObject({});
+  }
+  inputs.set(tool, input);
+  return input;
 }
 
 // Our own limit ran out, or Node gave up on a server that sent nothing for 5 minutes. A cancelled call and an error
@@ -467,17 +483,12 @@ export class ProxyRuntime {
         const name = toolName(d.name, tool.name);
         if (taken.has(name)) continue;
         taken.add(name);
-        let input: z.ZodType;
-        try {
-          input = z.fromJSONSchema(tool.inputSchema as Parameters<typeof z.fromJSONSchema>[0]);
-          z.toJSONSchema(input);
-        } catch {
-          input = z.looseObject({});
-        }
         result.push({
           name,
           description: tool.description || name,
-          input,
+          get input() {
+            return inputOf(tool);
+          },
           execute: async (args, { signal }) => {
             // Toggling a sibling tool changes the approval digest but keeps this endpoint.
             const current = this.effective(scope, groups).find(
