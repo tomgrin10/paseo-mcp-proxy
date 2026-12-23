@@ -263,6 +263,13 @@ export const signInLink = defineRpc({
   input: z.object({ id: z.string(), callback: z.string().optional() }),
   output: z.object({ url: z.string().optional() }),
 });
+// For a plugin that reads the global MCPs itself: turns the local endpoint on if it is off, and says where it is.
+// The key stays in its file; only the path is answered.
+export const endpointAccess = defineRpc({
+  name: "mcp-proxy.endpoint",
+  input: z.object({}),
+  output: z.object({ url: z.string(), keyFile: z.string() }),
+});
 export const cancelSignIn = defineRpc({
   name: "mcp-proxy.cancel-sign-in",
   input: z.object({ id: z.string() }),

@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -46,6 +47,32 @@ export class Endpoint {
     private rt: ProxyRuntime,
     private defaultKeyFile: string,
   ) {}
+  private keyFile(settings: { keyFile?: string }) {
+    return resolve(dirname(this.rt.store.path("")), settings.keyFile ?? this.defaultKeyFile);
+  }
+  // Where the endpoint is, turning it on first if the config has none. An endpoint that is set up already keeps its
+  // settings: when it only offers mcp_search and mcp_call, the address asks for every tool instead.
+  access() {
+    return (this.opening ??= this.open().finally(() => (this.opening = undefined)));
+  }
+  private opening?: Promise<{ url: string; keyFile: string }>;
+  private async open() {
+    let settings = this.rt.store.load("").endpoint;
+    if (!settings) {
+      settings = { port: await freePort(), tools: "all" };
+      this.rt.store.write("", { ...this.rt.store.load(""), endpoint: settings });
+    }
+    this.sync();
+    const listener = this.listener;
+    if (listener && !listener.listening)
+      await new Promise<void>((done) => {
+        listener.once("listening", done);
+        listener.once("error", () => done());
+      });
+    if (!this.listener?.listening) throw Error("The MCP endpoint did not start. MCP Proxy's activity says why.");
+    const search = (settings.tools ?? this.rt.toolMode()) === "search";
+    return { url: url(settings.port) + (search ? "?tools=all" : ""), keyFile: this.keyFile(settings) };
+  }
   sync() {
     let settings: { port: number; keyFile?: string } | undefined;
     try {
@@ -53,7 +80,7 @@ export class Endpoint {
     } catch {
       return;
     }
-    const keyFile = settings && resolve(dirname(this.rt.store.path("")), settings.keyFile ?? this.defaultKeyFile);
+    const keyFile = settings && this.keyFile(settings);
     const next = settings ? JSON.stringify([settings.port, keyFile]) : "";
     if (next === this.current) return;
     this.close();
@@ -101,7 +128,8 @@ export class Endpoint {
       res.writeHead(401, { "WWW-Authenticate": "Bearer" }).end();
       return;
     }
-    if (new URL(req.url ?? "/", "http://127.0.0.1").pathname !== "/mcp") {
+    const asked = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (asked.pathname !== "/mcp") {
       res.writeHead(404).end();
       return;
     }
@@ -115,7 +143,13 @@ export class Endpoint {
       settings = this.rt.store.load("").endpoint;
     } catch {}
     const groups = this.groups(settings?.groups ?? []);
-    const { tools, instructions } = await this.rt.session("", new Set(), "endpoint", settings?.tools, groups);
+    const { tools, instructions } = await this.rt.session(
+      "",
+      new Set(),
+      "endpoint",
+      asked.searchParams.get("tools") === "all" ? "all" : settings?.tools,
+      groups,
+    );
     const mcp = new Server(
       { name: "paseo-mcp-proxy", version: "1" },
       { capabilities: { tools: {} }, ...(instructions.length ? { instructions: instructions.join("\n\n") } : {}) },
@@ -180,6 +214,21 @@ export class Endpoint {
     this.listener = undefined;
     this.current = "";
   }
+}
+
+// The port README names, or any free one when something else has it.
+async function freePort() {
+  for (const port of [43200, 0]) {
+    const probe = createServer();
+    const found = await new Promise<number | undefined>((done) => {
+      probe.once("error", () => done(undefined));
+      probe.listen(port, "127.0.0.1", () => done((probe.address() as AddressInfo).port));
+    });
+    if (found === undefined) continue;
+    await new Promise((done) => probe.close(done));
+    return found;
+  }
+  throw Error("No free port for the MCP endpoint.");
 }
 
 export const url = (port: number) => "http://127.0.0.1:" + port + "/mcp";

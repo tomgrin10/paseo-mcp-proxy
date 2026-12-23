@@ -621,3 +621,68 @@ it("runs slow calls side by side and lets a quick one pass them", async () => {
   expect(done).toEqual(["quick", "slow", "slow"]);
   expect(Date.now() - started).toBeLessThan(2900);
 });
+
+it("turns itself on for a plugin that asks, and answers its address and key file", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "endpoint-"));
+  const store = new Store(dir);
+  const rt = new ProxyRuntime(store);
+  const keyFile = join(dir, "endpoint.key");
+  const endpoint = new Endpoint(rt, keyFile);
+  cleanup.push(
+    () => rmSync(dir, { recursive: true, force: true }),
+    () => rt.close(),
+    () => endpoint.close(),
+  );
+  const docs = definition.parse({ name: "docs", transport: "http", target: await fixture() });
+  store.write("", { servers: [docs], disabled: [], toolMode: "search" });
+  rt.reconcile("", true);
+
+  // Two askers at once get the same endpoint.
+  const [first, second] = await Promise.all([endpoint.access(), endpoint.access()]);
+  expect(second).toEqual(first);
+  expect(first.keyFile).toBe(keyFile);
+  const saved = store.load("");
+  expect(saved.endpoint).toEqual({ port: Number(new URL(first.url).port), tools: "all" });
+  expect(saved.servers).toEqual([docs]);
+  expect(saved.toolMode).toBe("search");
+  const key = readFileSync(keyFile, "utf8").trim();
+  expect(JSON.stringify(first)).not.toContain(key);
+  const names = async (address: string) => {
+    const c = new Client({ name: "plugin", version: "1" });
+    await c.connect(
+      new StreamableHTTPClientTransport(new URL(address), {
+        requestInit: { headers: { Authorization: "Bearer " + key } },
+      }),
+    );
+    cleanup.push(() => c.close());
+    return (await c.listTools()).tools.map((t) => t.name);
+  };
+  expect(await names(first.url)).toEqual(["docs_echo", "docs_erase"]);
+
+  // One the user set up keeps its settings: in search mode the address asks for every tool.
+  const port = await freePort();
+  store.write("", { ...saved, endpoint: { port, tools: "search" } });
+  const own = await endpoint.access();
+  expect(own.url).toBe(url(port) + "?tools=all");
+  expect(store.load("").endpoint).toEqual({ port, tools: "search" });
+  expect(await names(own.url)).toEqual(["docs_echo", "docs_erase"]);
+  expect(await names(url(port))).toEqual(["mcp_search", "mcp_call"]);
+});
+
+it("says so when it cannot start", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "endpoint-"));
+  const store = new Store(dir);
+  const rt = new ProxyRuntime(store);
+  const endpoint = new Endpoint(rt, join(dir, "endpoint.key"));
+  const taken = createServer();
+  const port = await freePort();
+  await new Promise<void>((resolve) => taken.listen(port, "127.0.0.1", resolve));
+  cleanup.push(
+    () => rmSync(dir, { recursive: true, force: true }),
+    () => rt.close(),
+    () => endpoint.close(),
+    () => taken.close(),
+  );
+  store.write("", { servers: [], disabled: [], endpoint: { port } });
+  await expect(endpoint.access()).rejects.toThrow("did not start");
+});
