@@ -637,9 +637,14 @@ it("turns itself on for a plugin that asks, and answers its address and key file
   store.write("", { servers: [docs], disabled: [], toolMode: "search" });
   rt.reconcile("", true);
 
+  // Asking alone turns nothing on.
+  expect(endpoint.address()).toBeUndefined();
+  expect(store.load("").endpoint).toBeUndefined();
+
   // Two askers at once get the same endpoint.
   const [first, second] = await Promise.all([endpoint.access(), endpoint.access()]);
   expect(second).toEqual(first);
+  expect(endpoint.address()).toEqual(first);
   expect(first.keyFile).toBe(keyFile);
   const saved = store.load("");
   expect(saved.endpoint).toEqual({ port: Number(new URL(first.url).port), tools: "all" });

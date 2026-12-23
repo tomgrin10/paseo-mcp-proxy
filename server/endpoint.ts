@@ -70,6 +70,12 @@ export class Endpoint {
         listener.once("error", () => done());
       });
     if (!this.listener?.listening) throw Error("The MCP endpoint did not start. MCP Proxy's activity says why.");
+    return this.address()!;
+  }
+  // Where the endpoint is, or undefined when the config has none.
+  address() {
+    const settings = this.rt.store.load("").endpoint;
+    if (!settings) return undefined;
     const search = (settings.tools ?? this.rt.toolMode()) === "search";
     return { url: url(settings.port) + (search ? "?tools=all" : ""), keyFile: this.keyFile(settings) };
   }

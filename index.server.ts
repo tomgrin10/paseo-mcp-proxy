@@ -444,7 +444,7 @@ export default function contribute(
     await signIns.relinked(id, loopback(url));
     return { url };
   });
-  server.handle(endpointAccess, () => endpoint.access());
+  server.handle(endpointAccess, ({ start }) => (start === false ? (endpoint.address() ?? {}) : endpoint.access()));
   server.handle(cancelSignIn, async ({ id }, { paseo }) => {
     nextStep.use(paseo);
     const c = rt.connections.get(id);
