@@ -110,10 +110,10 @@ Tools use names like `docs_search`. Names outside Paseo's allowed format are nor
 
 Large MCPs can add hundreds of tool schemas to every session. Set `"toolMode": "search"` in the global config.json to attach two tools instead:
 
-- `mcp_search` takes keywords and returns up to 10 matching tools, best match first, with their name, MCP and the first line of their description. Keywords match tool names, MCP IDs and descriptions. Searching a tool's exact name returns its full description and input schema, and `schema: true` returns them for every match. Its description carries each MCP's agent instructions.
+- `mcp_search` takes keywords and returns up to 10 matching tools, best match first, with their name, MCP and the first line of their description. Keywords match tool names, MCP IDs and descriptions. Searching a tool's exact name returns its full description and input schema, and `schema: true` returns them for every match. When nothing matches, it says that tools from Paseo and its plugins are the agent's own tools and how to call them. Its description carries each MCP's agent instructions.
 - `mcp_call` takes a tool `name` from `mcp_search` and its `arguments`, with the same rechecks and activity logging as a direct tool. For big results, `saveTo` writes the full result as plain text to a file and returns its path, size and first 20 lines; relative paths start in the project folder, and only the project folder and the system temp folder are allowed, never through a link. `maxBytes` caps the result that comes back and says how much was cut. Without either, results come back as the MCP returned them.
 
-Search mode adds one line to the agent's system prompt: MCP tools are not in ToolSearch, so the agent runs `mcp_search` before deciding a tool is missing, and uses `saveTo` or `maxBytes` for big results.
+Search mode adds one line to the agent's system prompt: MCP tools are not in ToolSearch, so the agent runs `mcp_search` before deciding a tool is missing (it doesn't list the agent's own `mcp__paseo__` tools), and uses `saveTo` or `maxBytes` for big results.
 
 Both resolve tools when called, so an MCP connected or signed in after the session opened works without reopening it. The default `"all"` attaches every tool as before. Project configuration files ignore `toolMode`.
 

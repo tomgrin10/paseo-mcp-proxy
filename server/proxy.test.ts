@@ -670,7 +670,7 @@ it("searches and calls tools in search mode, including servers connected after t
   const opened = await rt.session(scope, new Set());
   expect(opened.tools.map((t) => t.name)).toEqual(["mcp_search", "mcp_call"]);
   const [search, call] = opened.tools;
-  expect((await search.execute({ query: "echo" }, context)).text).toBe("No matching MCP tools.");
+  expect((await search.execute({ query: "echo" }, context)).text).toContain("No matching MCP tools.");
   const d = definition.parse({ name: "acme", transport: "http", target, instructions: "Use for words." });
   store.write("", { servers: [d], disabled: [], toolMode: "search" });
   const found = JSON.parse((await search.execute({ query: "repeat word" }, context)).text!);
@@ -735,7 +735,7 @@ async function searchFixture() {
   const d = definition.parse({ name: "desk", transport: "http", target });
   store.write("", { servers: [d], disabled: [], toolMode: "search" });
   const [search, call] = (await rt.session(scope, new Set())).tools;
-  return { search, call, scope };
+  return { search, call, scope, rt };
 }
 
 it("mcp_search lists one-line descriptions and gives the input schema only on an exact name or schema: true", async () => {
@@ -756,6 +756,19 @@ it("mcp_search lists one-line descriptions and gives the input schema only on an
   expect(exact.slice(1).every((t: { inputSchema?: unknown }) => t.inputSchema === undefined)).toBe(true);
   const all = JSON.parse((await search.execute({ query: "ticket", schema: true }, context)).text!);
   expect(all.every((t: { inputSchema?: unknown }) => t.inputSchema)).toBe(true);
+});
+
+it("mcp_search that finds nothing says where a Paseo agent's own tools are", async () => {
+  const { search, scope, rt } = await searchFixture();
+  const { text } = await search.execute({ query: "sync_workspace" }, context);
+  expect(text).toMatch(/^No matching MCP tools\./);
+  expect(text).toContain("only lists tools of servers connected through MCP Proxy");
+  expect(text).toContain("mcp__paseo__<name>");
+  expect(text).toContain("ALL_TOOLS");
+  // The system prompt sets the same limit, so an agent can skip the search.
+  expect((await rt.session(scope, new Set())).instructions?.join(" ")).toContain(
+    "it doesn't list your own mcp__paseo__ tools",
+  );
 });
 
 it("mcp_call caps the result at maxBytes and says how much was cut", async () => {
