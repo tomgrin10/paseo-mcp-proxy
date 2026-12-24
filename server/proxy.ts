@@ -17,7 +17,10 @@ const headLines = 20;
 const headBytes = 4000;
 // Added to the system prompt in search mode, so agents look here before deciding an MCP tool is missing.
 export const searchInstructions =
-  "MCP tools from MCP Proxy are not in ToolSearch: find them with mcp_search and run them with mcp_call. When an MCP tool looks missing, run mcp_search before deciding it is unavailable. For big results, give mcp_call saveTo (a file to read or grep) or maxBytes.";
+  "MCP tools from MCP Proxy are not in ToolSearch: find them with mcp_search and run them with mcp_call. When an MCP tool looks missing, run mcp_search before deciding it is unavailable; it doesn't list your own mcp__paseo__ tools. For big results, give mcp_call saveTo (a file to read or grep) or maxBytes.";
+// What mcp_search says when it finds nothing. An agent may be looking for one of its own tools, so say where those are.
+const noMatches =
+  "No matching MCP tools. This search only lists tools of servers connected through MCP Proxy. Tools from Paseo and its plugins are a Paseo agent's own tools: call them by their full name, mcp__paseo__<name> (in Codex's code mode they are in ALL_TOOLS).";
 
 // The first line of a tool description, kept short.
 function oneLine(description: string) {
@@ -415,7 +418,7 @@ export class ProxyRuntime {
                 ? { name: m.name, mcp: m.mcp, description: m.tool.description ?? "", inputSchema: m.tool.inputSchema }
                 : { name: m.name, mcp: m.mcp, description: oneLine(m.tool.description ?? "") },
             );
-          return { text: matches.length ? JSON.stringify(matches) : "No matching MCP tools." };
+          return { text: matches.length ? JSON.stringify(matches) : noMatches };
         },
       },
       {
