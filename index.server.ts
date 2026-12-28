@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import type { PaseoApi } from "@getpaseo/client";
 import type { RpcInput } from "@getpaseo/plugin";
 import {
@@ -31,10 +31,10 @@ import { invokePlugin } from "./server/daemon";
 import { pluginCaller, type CallPlugin } from "./server/call-plugin/index";
 import type { AttentionReporterOptions } from "./server/call-plugin/attention";
 
-// `deps` replaces the cross-plugin call and the resend timer in tests.
+// `deps` replaces the cross-plugin call, the resend timer and the call to its own RPC in tests.
 export default function contribute(
   server: PluginServerContext,
-  deps: { call?: CallPlugin; setTimer?: AttentionReporterOptions["setTimer"] } = {},
+  deps: { call?: CallPlugin; setTimer?: AttentionReporterOptions["setTimer"]; self?: () => Promise<unknown> } = {},
 ) {
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
   const store = new Store(home);
@@ -42,7 +42,25 @@ export default function contribute(
   const endpoint = new Endpoint(rt, join(home, "plugin-data/lerenn/paseo-mcp-proxy/endpoint.key"));
   const signIns = new SignInAttention(rt, deps.call ?? pluginCaller(invokePlugin(home)), deps.setTimer);
   // Who asked for each trust and sign-in. Kept on disk so a restart mid-sign-in still reaches the agent.
-  const nextStep = new NextStep(join(home, "plugin-data/lerenn/paseo-mcp-proxy/next-step.json"));
+  const nextStep = new NextStep(
+    join(home, "plugin-data/lerenn/paseo-mcp-proxy/next-step.json"),
+    deps.self ?? (() => invokePlugin(home)("paseo-mcp-proxy", attention.name, {})),
+  );
+  // Paseo 0.23+ has an API for the plugin's whole life. On 0.22 the hooks bring one.
+  const lasting = (server as { paseo?: PaseoApi }).paseo;
+  if (lasting) nextStep.use(lasting);
+  // Every RPC that gets the Paseo API is registered here. Paseo 0.23 closes that API when the handler returns, so
+  // nothing keeps it: messages that still wait go out before the RPC ends.
+  type Handler = (input: unknown, context: PluginHandlerContext) => unknown;
+  const register = server.handle as (contract: unknown, handler: Handler) => void;
+  const handle = ((contract: unknown, handler: Handler) =>
+    register(contract, async (input, context) => {
+      try {
+        return await handler(input, context);
+      } finally {
+        await nextStep.during(context.paseo);
+      }
+    })) as PluginServerContext["handle"];
   const search = () => rt.toolMode() === "search";
   rt.onSignIn = (c, event) => nextStep.signIn(askKey(c.scope, c.d.name), event, search());
   let last = 0;
@@ -95,6 +113,7 @@ export default function contribute(
   tick();
   const timer = setInterval(() => {
     tick();
+    void nextStep.flush();
     void signIns.sync();
   }, 3000);
   server.addHook("workspace.create.after", async (_event, { paseo }) => {
@@ -153,13 +172,11 @@ export default function contribute(
       ...(instructions.length ? { appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ...instructions] } : {}),
     };
   });
-  server.handle(attention, async (_input, { paseo }) => {
-    nextStep.use(paseo);
+  handle(attention, async (_input, { paseo }) => {
     await discover(paseo);
     return { count: rt.attentionCount() };
   });
-  server.handle(read, async ({ scope, overview }, { paseo }) => {
-    nextStep.use(paseo);
+  handle(read, async ({ scope, overview }, { paseo }) => {
     await discover(paseo);
     if (scopeKind(scope) === "workspace" && !(await workspace(paseo, scope))) throw Error("Unknown workspace");
     if (scopeKind(scope) === "project" && !rt.projects.has(scope)) throw Error("Unknown project");
@@ -333,8 +350,7 @@ export default function contribute(
     rt.reconcile(scope);
     return {};
   }
-  server.handle(change, async (input, { paseo }) => {
-    nextStep.use(paseo);
+  handle(change, async (input) => {
     const result = await apply(input);
     if (input.action === "setGroup" && input.group !== null) joined(input.scope, input.name);
     return result;
@@ -428,8 +444,7 @@ export default function contribute(
     for (const agentId of ask.agents) nextStep.tell(agentId, text);
   }
   // The attention row's button: a fresh link per press, or finish from the pasted callback address.
-  server.handle(signInLink, async ({ id, callback }, { paseo }) => {
-    nextStep.use(paseo);
+  handle(signInLink, async ({ id, callback }) => {
     const c = rt.connections.get(id);
     if (!c) throw Error("This MCP changed or was removed. Ask an agent to start the sign-in again.");
     const name = c.d.name;
@@ -445,8 +460,7 @@ export default function contribute(
     return { url };
   });
   server.handle(endpointAccess, ({ start }) => (start === false ? (endpoint.address() ?? {}) : endpoint.access()));
-  server.handle(cancelSignIn, async ({ id }, { paseo }) => {
-    nextStep.use(paseo);
+  handle(cancelSignIn, async ({ id }) => {
     const c = rt.connections.get(id);
     const cancelled = !!c?.cancelSignIn();
     if (c && cancelled) rt.log(c.scope, c.d.name, "Sign-in cancelled");
