@@ -95,7 +95,7 @@ function consumer(kind: "present" | "absent" = "present") {
     last: () => sets.at(-1)?.items,
   };
 }
-type Place = { projectRootPath: string; workspaceDirectory: string; name: string };
+type Place = { projectRootPath: string | null; workspaceDirectory: string; name: string };
 function plugin(
   deps: {
     call?: CallPlugin;
@@ -117,6 +117,8 @@ function plugin(
     onSend?: (id: string, options: { messageId?: string }) => unknown;
     // The plugin's own connection to the daemon doesn't open.
     noSelf?: boolean;
+    // Agents and workspaces in no project: Paseo hides them from the API it gives plugins, and answers null.
+    hidden?: string[];
   } = {},
 ) {
   const dir = deps.dir ?? mkdtempSync(join(tmpdir(), "tools-"));
@@ -141,7 +143,7 @@ function plugin(
         refresh: async () => {
           check();
           deps.onLookup?.(id);
-          return deps.workspaces?.[id] ?? null;
+          return deps.hidden?.includes(id) ? null : (deps.workspaces?.[id] ?? null);
         },
       }),
     },
@@ -150,7 +152,7 @@ function plugin(
         timeline: { append: async (item: unknown) => cards.push({ id, item }) },
         refresh: async () => {
           check();
-          if (deps.gone?.includes(id)) return null;
+          if (deps.gone?.includes(id) || deps.hidden?.includes(id)) return null;
           const archivedAt = deps.archived?.includes(id) ? "2026-01-01T00:00:00Z" : null;
           return { agent: { id, status: "idle", archivedAt } };
         },
@@ -200,6 +202,18 @@ function plugin(
             self: async () => {
               if (deps.noSelf) throw Error("connect ECONNREFUSED");
               return rpc(attention, {});
+            },
+            // The plugin's own connection sees what the API hides.
+            find: {
+              agent: async (id) => {
+                if (deps.noSelf) throw Error("connect ECONNREFUSED");
+                if (deps.gone?.includes(id)) return null;
+                return { agent: { archivedAt: deps.archived?.includes(id) ? "2026-01-01T00:00:00Z" : null } };
+              },
+              workspace: async (id) => {
+                if (deps.noSelf) throw Error("connect ECONNREFUSED");
+                return deps.workspaces?.[id] ?? null;
+              },
             },
           },
         )),
@@ -794,6 +808,38 @@ describe("workspace, project and group MCPs", () => {
       scope: "project",
     });
     expect(project).toMatchObject({ isError: true, text: "Save failed: Groups apply to global MCPs only." });
+  });
+
+  describe("in a workspace without a project, which Paseo hides from plugins", () => {
+    const loose = { "ws-l": { projectRootPath: null, workspaceDirectory: join(root, "loose"), name: "Loose" } };
+    const optIn = { servers: [], disabled: [], agentTools: true };
+
+    it("opens an agent with its MCPs, and shows the workspace", async () => {
+      const p = await plugin({ workspaces: loose, hidden: ["ws-l"] });
+      p.store.write("", optIn);
+      const me = p.inWorkspace("ws-l");
+      const tools = await me.open();
+      await me.call(tools, "mcp_proxy_save", { server: remote("cloud") });
+      const saved = await me.call(tools, "mcp_proxy_save", { server: remote("local"), scope: "workspace" });
+      expect(saved.text).toContain("Added local to this workspace.");
+      const listed = (await me.call(tools, "mcp_proxy_list", {})).structuredContent as Listed;
+      expect(listed.mcps.map((m) => m.name + "@" + m.scope)).toEqual(["cloud@global", "local@workspace"]);
+      const inProject = await me.call(tools, "mcp_proxy_save", { server: remote("other"), scope: "project" });
+      expect(inProject).toMatchObject({ isError: true, text: "Save failed: This agent has no project." });
+      expect((await p.rpc(read, { scope: "workspace:ws-l" })).workspaces).toMatchObject({
+        "workspace:ws-l": { name: "Loose", project: "" },
+      });
+      // One that is really gone still opens without MCPs.
+      expect(await p.inWorkspace("ws-gone").open()).toEqual([]);
+    });
+
+    it("refuses when it can't tell a hidden workspace from one that is gone", async () => {
+      const p = await plugin({ workspaces: loose, hidden: ["ws-l"], noSelf: true });
+      p.store.write("", optIn);
+      await expect(p.inWorkspace("ws-l").open()).rejects.toThrow(
+        "Paseo couldn't look up this workspace (connect ECONNREFUSED)",
+      );
+    });
   });
 
   describe("when Paseo can't answer a lookup", () => {

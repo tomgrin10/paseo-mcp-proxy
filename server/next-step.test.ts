@@ -35,8 +35,10 @@ const closed = () =>
     throw Error("Caller-scoped context.paseo cannot be used after its handler returned");
   });
 const saved = () => JSON.parse(readFileSync(file, "utf8")).outbox as Array<{ agentId: string; text: string }>;
-const next = (wake: () => Promise<unknown> = () => Promise.reject(Error("connect ECONNREFUSED"))) =>
-  new NextStep(file, wake, () => clock);
+const next = (
+  wake: () => Promise<unknown> = () => Promise.reject(Error("connect ECONNREFUSED")),
+  find: ConstructorParameters<typeof NextStep>[2] = async () => null,
+) => new NextStep(file, wake, find, () => clock);
 
 it("a kept API that fails doesn't stop the one an RPC brings", async () => {
   const n = next();
@@ -173,4 +175,26 @@ it("steers only on a host that doesn't know queue, never after a send that may h
   await n.flush();
   expect(seen).toEqual(["old queue", "old steer", "new queue"]);
   expect(saved().map((m) => m.agentId)).toEqual(["new"]);
+});
+
+it("sends to an agent Paseo hides from plugins, and drops a message only for one that is really gone", async () => {
+  const sent: string[] = [];
+  const hiding = {
+    agents: { ref: (id: string) => ({ refresh: async () => null, send: async () => void sent.push(id) }) },
+  } as unknown as PaseoApi;
+  let up = false;
+  const n = next(undefined, async (id) => {
+    if (!up) throw Error("connect ECONNREFUSED");
+    return id === "gone" ? null : { agent: { archivedAt: id === "archived" ? "2026-01-01T00:00:00Z" : null } };
+  });
+  for (const id of ["loose", "archived", "gone"]) n.tell(id, "hello");
+  n.use(hiding);
+  await n.flush();
+  expect(sent).toEqual([]);
+  expect(saved().map((m) => m.agentId)).toEqual(["loose", "archived", "gone"]);
+  up = true;
+  clock += 10_000;
+  await n.flush();
+  expect(sent).toEqual(["loose"]);
+  expect(saved()).toEqual([]);
 });

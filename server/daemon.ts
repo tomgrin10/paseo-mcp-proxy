@@ -14,6 +14,20 @@ type Client = {
   connect(): Promise<void>;
   close(): Promise<void>;
   invokePluginRpc?(pluginId: string, method: string, input: unknown): Promise<unknown>;
+  fetchAgent?(options: { agentId: string }): Promise<FoundAgent | null>;
+  findWorkspace?(id: string): Promise<FoundWorkspace | null>;
+};
+export type FoundAgent = { agent: { archivedAt?: string | null } };
+export type FoundWorkspace = {
+  projectRootPath: string | null;
+  workspaceDirectory?: string | null;
+  title?: string | null;
+  name?: string | null;
+};
+// Looks up what the API Paseo gives plugins didn't find. Null: Paseo really doesn't know it. Throws when it can't ask.
+export type Find = {
+  agent(id: string): Promise<FoundAgent | null>;
+  workspace(id: string): Promise<FoundWorkspace | null>;
 };
 
 function read(path: string) {
@@ -56,30 +70,47 @@ function options(home: string) {
     reconnect: { enabled: false },
     connectTimeoutMs: 5000,
     suppressSendErrors: true,
+    capabilities: { projectless_workspaces: true },
     ...(WebSocket ? { webSocketFactory: webSocketFactory(WebSocket, endpoint) } : {}),
     ...(password ? { password } : local ? { localCredential: () => read(join(home, "local-credential")) } : {}),
   };
 }
 
-/**
- * Calls another plugin's RPC on a connection opened for that one call and closed after it, so nothing stays open
- * while there is nothing to send. A connection that doesn't open is "couldn't ask", never "not installed".
- */
+// A connection opened for one call and closed after it, so nothing stays open while there is nothing to ask. One that
+// doesn't open is "couldn't ask", never "not installed" or "not found".
+async function once<T>(home: string, work: (client: Client) => Promise<T>): Promise<T> {
+  let client: Client | undefined;
+  try {
+    client = new (hostClient())(options(home));
+    await client.connect();
+  } catch (error) {
+    await client?.close().catch(() => {});
+    throw new PluginUnreachableError(error instanceof Error ? error.message : String(error));
+  }
+  try {
+    return await work(client);
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
+/** Calls another plugin's RPC. */
 export function invokePlugin(home: string): InvokePluginRpc {
-  return async (pluginId, method, input) => {
-    let client: Client | undefined;
-    try {
-      client = new (hostClient())(options(home));
-      await client.connect();
-    } catch (error) {
-      await client?.close().catch(() => {});
-      throw new PluginUnreachableError(error instanceof Error ? error.message : String(error));
-    }
-    try {
+  return (pluginId, method, input) =>
+    once(home, async (client) => {
       if (!client.invokePluginRpc) throw new PluginUnreachableError("This Paseo cannot call other plugins.");
-      return await client.invokePluginRpc(pluginId, method, input);
-    } finally {
-      await client.close().catch(() => {});
-    }
+      return client.invokePluginRpc(pluginId, method, input);
+    });
+}
+
+/**
+ * Paseo 0.22+ hides workspaces without a project, and their agents, from a client that doesn't say it can show them.
+ * The API it gives plugins doesn't, so there they look like ones that never existed. This connection does say so.
+ */
+export function finder(home: string): Find {
+  // A Paseo without these methods has no such workspaces.
+  return {
+    agent: (agentId) => once(home, async (client) => (await client.fetchAgent?.({ agentId })) ?? null),
+    workspace: (id) => once(home, async (client) => (await client.findWorkspace?.(id)) ?? null),
   };
 }
