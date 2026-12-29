@@ -8,6 +8,7 @@ import {
   read,
   change,
   attention,
+  attentionFeed,
   needsKey,
   groupName,
   trustCard,
@@ -26,6 +27,7 @@ import { ProxyRuntime, projectName } from "./server/proxy";
 import { agentTools, loopback, type Capabilities } from "./server/tools";
 import { Endpoint } from "./server/endpoint";
 import { SignInAttention } from "./server/attention";
+import { AttentionFeed } from "./server/attention-feed";
 import { NextStep, askKey, groupKey, keepsTrust } from "./server/next-step";
 import { finder, invokePlugin, type Find } from "./server/daemon";
 import { pluginCaller, type CallPlugin } from "./server/call-plugin/index";
@@ -141,8 +143,24 @@ export default function contribute(
     if (info.project) rt.projects.add(info.project);
     return info;
   }
+  // What the badge and the chat cards show, told to the open windows when it changes. A connection that keeps retrying
+  // reads as one state, so it doesn't make every card ask again.
+  const feed = new AttentionFeed();
+  server.handle(attentionFeed, (_input, context) => feed.open(context));
+  function announce() {
+    const rows = rt.reconcile("", true).rows.map((r) => ({
+      ...r,
+      tools: r.tools.length,
+      status: r.status.endsWith("retrying") || r.status === "Connecting" ? "" : r.status,
+    }));
+    let groups: unknown;
+    try {
+      groups = store.groups();
+    } catch {}
+    feed.publish({ count: rt.attentionCount(), revision: digest(rows, groups) });
+  }
   const tick = () => {
-    rt.reconcile("", true);
+    announce();
     endpoint.sync();
     for (const c of rt.connections.values())
       nextStep.settled(askKey(c.scope, c.d.name), c.status, c.tools.length, search());
@@ -391,6 +409,7 @@ export default function contribute(
   handle(change, async (input) => {
     const result = await apply(input);
     if (input.action === "setGroup" && input.group !== null) joined(input.scope, input.name);
+    announce();
     return result;
   });
   // The user put a workspace or project in a group: the agents that asked hear which MCPs they reach now.

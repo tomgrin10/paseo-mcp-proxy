@@ -1,4 +1,4 @@
-import { defineRpc } from "@getpaseo/plugin";
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 // Keep legacy IDs valid so existing trust records and credentials remain usable.
 const name = z.string().regex(/^[a-zA-Z0-9-]+$/, "Use letters, digits or hyphens in the MCP ID.");
@@ -200,6 +200,13 @@ export const attention = defineRpc({
   name: "mcp-proxy.attention",
   input: z.object({}),
   output: z.object({ count: z.number() }),
+});
+// Pushed when it changes, and once at the start: the badge's count, and a mark that changes with anything a chat card
+// shows (never what changed).
+export const attentionFeed = defineSubscription({
+  name: "mcp-proxy.attention-feed",
+  input: z.object({}),
+  event: z.object({ count: z.number(), revision: z.string() }),
 });
 export const read = defineRpc({
   name: "mcp-proxy.read",

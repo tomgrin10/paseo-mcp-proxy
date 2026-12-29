@@ -18,6 +18,7 @@ import {
 import { DefinitionDetails } from "./definition";
 import { trustedLine, trustedStep } from "./sign-in-state";
 import { SignInPanel } from "./sign-in-card";
+import { cardQuery, connectPhase, findRow, groupPhase, trustPhase, type Phase } from "./refresh";
 
 type Theme = PluginTimelineItemProps<unknown>["theme"];
 type ReadData = z.output<typeof read.output>;
@@ -128,13 +129,8 @@ function Button(props: {
   );
 }
 
-function useScope(hostId: string, scope: string, done: (d: ReadData) => boolean) {
-  const get = useRpc(read);
-  return useQuery({
-    queryKey: ["mcp-proxy", hostId, { scope }],
-    queryFn: () => get({ scope }),
-    refetchInterval: (q) => (q.state.data && done(q.state.data) ? 30000 : 3000),
-  });
+function useScope(hostId: string, scope: string, phase: (d: ReadData) => Phase) {
+  return useQuery(cardQuery(hostId, scope, useRpc(read), phase));
 }
 
 // An agent added a project or workspace MCP. Only this exact definition is trusted by the button.
@@ -142,16 +138,15 @@ export function TrustCard({ host, theme, item }: PluginTimelineItemProps<z.infer
   const { scope, name, title, id } = item.data;
   const c = theme.colors;
   const update = useRpc(change);
-  const find = (d: ReadData) => d.rows.find((r) => r.scope === scope && r.server.name === name);
-  const query = useScope(host.id, scope, (d) => !!find(d)?.trusted);
-  const row = query.data && find(query.data);
+  const query = useScope(host.id, scope, (d) => trustPhase(findRow(d, scope, name), id));
+  const row = query.data && findRow(query.data, scope, name);
   // One press: trust it, then open the sign-in page the proxy started for it.
   const act = useMutation({
     mutationFn: async (action: "trust" | "remove") => {
       const { url } = await update({ action, scope, name, id });
       if (action === "trust" && url) await openExternalUrl(url);
     },
-    onSuccess: () => void query.refetch(),
+    onSettled: () => void query.refetch(),
   });
   const where = (scopeKind(scope) === "workspace" ? "workspace " : "project ") + placeLabel(scope, query.data);
   const error = act.error?.message ?? query.error?.message;
@@ -238,10 +233,10 @@ export function GroupCard({ host, theme, item }: PluginTimelineItemProps<z.infer
     const id = workspaceId(scope);
     return d.groups.find((g) => (id ? g.workspaces.includes(id) : g.projects.includes(scope)));
   };
-  const query = useScope(host.id, scope, (d) => member(d)?.name === group);
+  const query = useScope(host.id, scope, (d) => groupPhase(d, group, member(d)?.name));
   const act = useMutation({
     mutationFn: () => update({ action: "setGroup", scope, name: group, group }),
-    onSuccess: () => void query.refetch(),
+    onSettled: () => void query.refetch(),
   });
   const data = query.data;
   const target = data?.groups.find((g) => g.name === group);
@@ -307,17 +302,14 @@ function KeyPanel(props: { host: { id: string }; theme: Theme; scope: string; na
   const c = theme.colors;
   const [key, setKey] = useState("");
   const update = useRpc(change);
-  const find = (d: ReadData) => d.rows.find((r) => r.scope === scope && r.server.name === name);
-  const query = useScope(props.host.id, scope, (d) => find(d)?.status === "Connected");
-  const row = query.data && find(query.data);
+  const query = useScope(props.host.id, scope, (d) => connectPhase(findRow(d, scope, name)));
+  const row = query.data && findRow(query.data, scope, name);
   // Saved the way the MCPs screen saves an entered key: the same definition, signing in with that key.
   const save = useMutation({
     mutationFn: () =>
       update({ action: "save", scope, name, id: row!.id, server: { ...row!.server, auth: "key" }, key: key.trim() }),
-    onSuccess: () => {
-      setKey("");
-      void query.refetch();
-    },
+    onSuccess: () => setKey(""),
+    onSettled: () => void query.refetch(),
   });
   const error = save.error?.message ?? query.error?.message;
   if (!query.data && !error)

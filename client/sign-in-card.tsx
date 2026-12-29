@@ -6,6 +6,7 @@ import { Pressable, Text, TextInput, View } from "react-native";
 import type { z } from "zod";
 import { change, read, signInLink, type signInCard } from "../shared/contracts";
 import { signInView } from "./sign-in-state";
+import { cardQuery, connectPhase, findRow } from "./refresh";
 
 type Data = z.infer<typeof signInCard.schema>;
 
@@ -32,15 +33,8 @@ export function SignInPanel(props: {
   const get = useRpc(read),
     update = useRpc(change),
     link = useRpc(signInLink);
-  const query = useQuery({
-    queryKey: ["mcp-proxy", host.id, { scope }],
-    queryFn: () => get({ scope }),
-    refetchInterval: (q) =>
-      q.state.data?.rows.some((r) => r.server.name === name && r.scope === scope && r.status === "Connected")
-        ? 30000
-        : 2000,
-  });
-  const row = query.data?.rows.find((r) => r.server.name === name && r.scope === scope);
+  const query = useQuery(cardQuery(host.id, scope, get, (d) => connectPhase(findRow(d, scope, name))));
+  const row = query.data && findRow(query.data, scope, name);
   const url = props.follow ? (row?.signIn ?? own) : own;
   const renew = useMutation({
     mutationFn: async () => {
@@ -55,19 +49,17 @@ export function SignInPanel(props: {
         await openExternalUrl(url);
       }
     },
-    onSuccess: () => void query.refetch(),
+    onSettled: () => void query.refetch(),
   });
   const cancel = useMutation({
     mutationFn: () => update({ action: "cancelLogin", scope, name, id: row?.id }),
-    onSuccess: () => void query.refetch(),
+    onSettled: () => void query.refetch(),
   });
   // The browser couldn't reach this computer after consent: finish with the address it ended on.
   const finish = useMutation({
     mutationFn: () => link({ id: row!.id, callback: pasted.trim() }),
-    onSuccess: () => {
-      setPasted("");
-      void query.refetch();
-    },
+    onSuccess: () => setPasted(""),
+    onSettled: () => void query.refetch(),
   });
   const busy = renew.isPending || cancel.isPending || finish.isPending;
   const { text, tone: toneName, connected, waiting, retry, cancelled, paste } = signInView(row, !!query.data, url);
