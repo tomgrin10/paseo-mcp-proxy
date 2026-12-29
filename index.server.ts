@@ -27,24 +27,31 @@ import { agentTools, loopback, type Capabilities } from "./server/tools";
 import { Endpoint } from "./server/endpoint";
 import { SignInAttention } from "./server/attention";
 import { NextStep, askKey, groupKey, keepsTrust } from "./server/next-step";
-import { invokePlugin } from "./server/daemon";
+import { finder, invokePlugin, type Find } from "./server/daemon";
 import { pluginCaller, type CallPlugin } from "./server/call-plugin/index";
 import type { AttentionReporterOptions } from "./server/call-plugin/attention";
 
 // `deps` replaces the cross-plugin call, the resend timer and the call to its own RPC in tests.
 export default function contribute(
   server: PluginServerContext,
-  deps: { call?: CallPlugin; setTimer?: AttentionReporterOptions["setTimer"]; self?: () => Promise<unknown> } = {},
+  deps: {
+    call?: CallPlugin;
+    setTimer?: AttentionReporterOptions["setTimer"];
+    self?: () => Promise<unknown>;
+    find?: Find;
+  } = {},
 ) {
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo");
   const store = new Store(home);
   const rt = new ProxyRuntime(store);
   const endpoint = new Endpoint(rt, join(home, "plugin-data/lerenn/paseo-mcp-proxy/endpoint.key"));
   const signIns = new SignInAttention(rt, deps.call ?? pluginCaller(invokePlugin(home)), deps.setTimer);
+  const find = deps.find ?? finder(home);
   // Who asked for each trust and sign-in. Kept on disk so a restart mid-sign-in still reaches the agent.
   const nextStep = new NextStep(
     join(home, "plugin-data/lerenn/paseo-mcp-proxy/next-step.json"),
     deps.self ?? (() => invokePlugin(home)("paseo-mcp-proxy", attention.name, {})),
+    find.agent,
   );
   // Paseo 0.23+ has an API for the plugin's whole life. On 0.22 the hooks bring one.
   const lasting = (server as { paseo?: PaseoApi }).paseo;
@@ -66,6 +73,7 @@ export default function contribute(
   let last = 0;
   let unnamedKeys: Record<string, string> = {};
   let projectNames: Record<string, string> = {};
+  const gone = new Set<string>();
   // Asks Paseo, and once more if that fails. A lookup that failed is never "not found": it throws.
   async function ask<T>(lookup: () => Promise<T>, failure: string): Promise<T> {
     try {
@@ -107,17 +115,28 @@ export default function contribute(
     if (!fresh && known?.name) return known;
     let w;
     try {
-      w = await ask(() => api.workspaces.ref(id).refresh(), "Paseo couldn't look up this workspace");
+      // Paseo hides a workspace without a project from this API: only a second null means it is gone. The screen's
+      // polls don't ask that again.
+      w = await ask(async () => {
+        const seen = await api.workspaces.ref(id).refresh();
+        return seen ?? (!fresh && gone.has(id) ? null : await find.workspace(id));
+      }, "Paseo couldn't look up this workspace");
     } catch (error) {
       if (known) return known;
       throw error;
     }
     if (!w) {
+      gone.add(id);
       if (!fresh) return known;
       rt.workspaces.delete(scope);
       return undefined;
     }
-    const info = { project: w.projectRootPath, directory: w.workspaceDirectory ?? "", name: w.title || w.name || "" };
+    gone.delete(id);
+    const info = {
+      project: w.projectRootPath ?? "",
+      directory: w.workspaceDirectory ?? "",
+      name: w.title || w.name || "",
+    };
     rt.learn(scope, info);
     if (info.project) rt.projects.add(info.project);
     return info;

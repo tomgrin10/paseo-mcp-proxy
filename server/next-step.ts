@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import type { SignInEvent } from "./connection";
+import type { Find } from "./daemon";
 
 // Who asked for an MCP's trust or sign-in, so the proxy can take the next step and tell that agent how it went.
 // Keyed by scope and MCP ID, which survive edits to the definition. Holds names and plain words only.
@@ -79,10 +80,12 @@ export class NextStep {
   private failed = new Map<string, { tries: number; next: number }>();
   private waking = { tries: 0, next: 0, busy: false };
   // `wake` calls one of the plugin's own RPCs over its own connection: that RPC's API sends what waits when no kept
-  // one works, such as on Paseo 0.22 after a restart, before any hook ran.
+  // one works, such as on Paseo 0.22 after a restart, before any hook ran. `find` looks for an agent that API doesn't
+  // see, such as one in a workspace without a project.
   constructor(
     private file: string,
     private wake: () => Promise<unknown>,
+    private find: Find["agent"],
     private now = Date.now,
   ) {
     try {
@@ -251,7 +254,7 @@ export class NextStep {
     if (!paseo || (before && this.now() < before.next)) return false;
     try {
       const agent = paseo.agents.ref(agentId);
-      const found = await agent.refresh();
+      const found = (await agent.refresh()) ?? (await this.find(agentId));
       if (!found) console.warn("MCP Proxy: dropped a message for agent " + agentId + ", which Paseo doesn't know");
       if (!found || found.agent.archivedAt) return true;
       // Queue behind a running turn (Paseo 0.21+). Older hosts refuse the word before anything is sent and only know
