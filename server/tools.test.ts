@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createServer } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -101,6 +101,9 @@ function plugin(
     call?: CallPlugin;
     setTimer?: (run: () => void, ms: number) => { cancel(): void };
     workspaces?: Record<string, Place>;
+    projects?: string[];
+    // Runs before each project and workspace lookup. Throw to fail it.
+    onLookup?: (what: string) => void;
     // Reuse a daemon home, as after a restart.
     dir?: string;
     // Agents Paseo no longer knows, and archived ones.
@@ -125,8 +128,23 @@ function plugin(
   // Messages the proxy sent to agents.
   const sent: Array<{ id: string; text: string; options: unknown }> = [];
   const api = (check = () => {}) => ({
-    projects: { list: async () => ({ projects: [] }) },
-    workspaces: { ref: (id: string) => ({ refresh: async () => deps.workspaces?.[id] ?? null }) },
+    projects: {
+      list: async () => {
+        check();
+        deps.onLookup?.("projects");
+        const projects = (deps.projects ?? []).map((p) => ({ projectRootPath: p, projectDisplayName: basename(p) }));
+        return { projects };
+      },
+    },
+    workspaces: {
+      ref: (id: string) => ({
+        refresh: async () => {
+          check();
+          deps.onLookup?.(id);
+          return deps.workspaces?.[id] ?? null;
+        },
+      }),
+    },
     agents: {
       ref: (id: string) => ({
         timeline: { append: async (item: unknown) => cards.push({ id, item }) },
@@ -776,6 +794,93 @@ describe("workspace, project and group MCPs", () => {
       scope: "project",
     });
     expect(project).toMatchObject({ isError: true, text: "Save failed: Groups apply to global MCPs only." });
+  });
+
+  describe("when Paseo can't answer a lookup", () => {
+    // Its own project folder: these tests write to it.
+    const own = join(root, "own");
+    const places = {
+      "ws-a": { projectRootPath: own, workspaceDirectory: join(own, "a"), name: "Site" },
+      "ws-b": { projectRootPath: own, workspaceDirectory: join(own, "b"), name: "Notes" },
+    };
+    // Fails the next `times` lookups of `what`, and counts all of them.
+    function failing() {
+      const state = { what: "", times: 0, asked: 0 };
+      const onLookup = (what: string) => {
+        if (what !== state.what) return;
+        state.asked++;
+        if (state.times-- > 0) throw Error("Timed out");
+      };
+      const fail = (what: string, times = Infinity) => Object.assign(state, { what, times, asked: 0 });
+      return { state, onLookup, fail };
+    }
+    const optIn = { servers: [], disabled: [], agentTools: true };
+
+    it("asks again before it decides anything about a workspace", async () => {
+      const { onLookup, fail } = failing();
+      const p = await plugin({ workspaces: places, onLookup });
+      p.store.write("", optIn);
+      fail("ws-a", 1);
+      expect(names(await p.inWorkspace("ws-a").open())).toHaveLength(6);
+    });
+
+    it("refuses to open an agent without its MCPs when it never learned the workspace", async () => {
+      const { onLookup, fail } = failing();
+      const p = await plugin({ workspaces: places, onLookup });
+      p.store.write("", optIn);
+      fail("ws-a");
+      await expect(p.inWorkspace("ws-a").open()).rejects.toThrow(
+        "Paseo couldn't look up this workspace (Timed out). MCP Proxy needs it to pick the MCPs. Try again in a moment.",
+      );
+      await expect(p.rpc(read, { scope: "workspace:ws-a" })).rejects.toThrow(
+        "Paseo couldn't look up this workspace (Timed out). MCP Proxy needs it to pick the MCPs. Try again in a moment.",
+      );
+      // One Paseo really doesn't know still opens without MCPs.
+      expect(await p.inWorkspace("ws-gone").open()).toEqual([]);
+      await expect(p.rpc(read, { scope: "workspace:ws-gone" })).rejects.toThrow("Unknown workspace");
+    });
+
+    it("keeps what it knew about a workspace", async () => {
+      const { onLookup, fail } = failing();
+      const p = await plugin({ workspaces: places, onLookup });
+      p.store.write("", optIn);
+      const site = p.inWorkspace("ws-a");
+      const tools = await site.open();
+      await site.call(tools, "mcp_proxy_save", { server: remote("cloud") });
+      fail("ws-a");
+      const listed = (await site.call(await site.open(), "mcp_proxy_list", {})).structuredContent as Listed;
+      expect(listed.mcps.map((m) => m.name)).toEqual(["cloud"]);
+      // Still the workspace's own project, not just the global MCPs.
+      const saved = await site.call(tools, "mcp_proxy_save", { server: remote("local"), scope: "project" });
+      expect(saved.text).toContain("Added local to this project.");
+    });
+
+    it("never takes an agent in a project for one outside any project", async () => {
+      const { state, onLookup, fail } = failing();
+      const p = await plugin({ projects: [own], onLookup });
+      p.store.write("", optIn);
+      const cwd = join(own, "a");
+      fail("projects");
+      await expect(p.open({ cwd })).rejects.toThrow(
+        "Paseo couldn't list its projects (Timed out). MCP Proxy needs it to pick the MCPs. Try again in a moment.",
+      );
+      fail("projects", 1);
+      expect(names(await p.open({ cwd }))).toHaveLength(6);
+      expect(state.asked).toBe(2);
+    });
+
+    it("asks for a group's workspace names again right after a failure", async () => {
+      const { onLookup, fail } = failing();
+      const p = await plugin({ workspaces: places, onLookup });
+      p.store.write("", {
+        ...optIn,
+        groups: [{ name: "work", displayName: "Work", projects: [], workspaces: ["ws-b"] }],
+      });
+      fail("ws-b");
+      expect((await p.rpc(read, { scope: "" })).workspaces).toEqual({});
+      fail("");
+      expect((await p.rpc(read, { scope: "" })).workspaces).toMatchObject({ "workspace:ws-b": { name: "Notes" } });
+    });
   });
 
   it("names the workspaces in groups for the screen", async () => {

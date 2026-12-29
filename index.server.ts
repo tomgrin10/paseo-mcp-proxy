@@ -66,9 +66,18 @@ export default function contribute(
   let last = 0;
   let unnamedKeys: Record<string, string> = {};
   let projectNames: Record<string, string> = {};
+  // Asks Paseo, and once more if that fails. A lookup that failed is never "not found": it throws.
+  async function ask<T>(lookup: () => Promise<T>, failure: string): Promise<T> {
+    try {
+      return await lookup().catch(lookup);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message.replace(/\.$/, "") : String(error);
+      throw Error(failure + " (" + reason + "). MCP Proxy needs it to pick the MCPs. Try again in a moment.");
+    }
+  }
   async function discover(api: PaseoApi) {
     if (Date.now() - last < 30000) return;
-    const { projects } = await api.projects.list();
+    const { projects } = await ask(() => api.projects.list(), "Paseo couldn't list its projects");
     projectNames = Object.fromEntries(
       projects.map((p) => [p.projectRootPath, p.projectCustomName || p.projectDisplayName]),
     );
@@ -81,24 +90,33 @@ export default function contribute(
     for (const [id, connection] of rt.connections) {
       if (scopeKind(connection.scope) === "project" && !rt.projects.has(connection.scope)) rt.remove(id);
     }
-    // Name the workspaces groups list, so the screen can show them.
+    // Name the workspaces groups list, so the screen can show them. After a failed lookup the next call asks again.
+    let ids: string[] = [];
     try {
-      const ids = store.groups().flatMap((g) => g.workspaces);
-      await Promise.all(ids.map((id) => workspace(api, workspaceScope(id))));
+      ids = store.groups().flatMap((g) => g.workspaces);
     } catch {}
-    last = Date.now();
+    const named = await Promise.allSettled(ids.map((id) => workspace(api, workspaceScope(id))));
+    if (named.every((n) => n.status === "fulfilled")) last = Date.now();
   }
-  // Where a workspace is, from Paseo. Undefined when Paseo no longer knows it.
-  async function workspace(api: PaseoApi, scope: string) {
+  // Where a workspace is, from Paseo; `fresh` asks even when it is known. Undefined when Paseo no longer knows it.
+  // When Paseo can't answer, the last known place stands; without one it throws.
+  async function workspace(api: PaseoApi, scope: string, fresh = false) {
     const id = workspaceId(scope);
     if (!id) return undefined;
     const known = rt.workspaces.get(scope);
-    if (known && known.name) return known;
-    const w = await api.workspaces
-      .ref(id)
-      .refresh()
-      .catch(() => null);
-    if (!w) return known;
+    if (!fresh && known?.name) return known;
+    let w;
+    try {
+      w = await ask(() => api.workspaces.ref(id).refresh(), "Paseo couldn't look up this workspace");
+    } catch (error) {
+      if (known) return known;
+      throw error;
+    }
+    if (!w) {
+      if (!fresh) return known;
+      rt.workspaces.delete(scope);
+      return undefined;
+    }
     const info = { project: w.projectRootPath, directory: w.workspaceDirectory ?? "", name: w.title || w.name || "" };
     rt.learn(scope, info);
     if (info.project) rt.projects.add(info.project);
@@ -123,17 +141,18 @@ export default function contribute(
   });
   async function scopeOf(agent: { workspaceId: string | null; cwd: string }, paseo: PaseoApi) {
     if (!agent.workspaceId) {
-      await discover(paseo).catch(() => {});
-      return (
-        [...rt.projects]
-          .filter((p) => agent.cwd === p || agent.cwd.startsWith(p + sep))
-          .sort((a, b) => b.length - a.length)[0] ?? ""
-      );
+      let failed: unknown;
+      await discover(paseo).catch((error) => (failed = error));
+      const project = [...rt.projects]
+        .filter((p) => agent.cwd === p || agent.cwd.startsWith(p + sep))
+        .sort((a, b) => b.length - a.length)[0];
+      // Only a list Paseo gave can say the agent is in no project.
+      if (!project && failed) throw failed;
+      return project ?? "";
     }
     // An agent in a workspace draws on global, its project's and its workspace's MCPs.
     const scope = workspaceScope(agent.workspaceId);
-    rt.workspaces.delete(scope);
-    const w = await workspace(paseo, scope);
+    const w = await workspace(paseo, scope, true);
     if (!w) return undefined;
     return scope;
   }
