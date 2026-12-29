@@ -829,8 +829,12 @@ describe("workspace, project and group MCPs", () => {
       const p = await plugin({ workspaces: places, onLookup });
       p.store.write("", optIn);
       fail("ws-a");
-      await expect(p.inWorkspace("ws-a").open()).rejects.toThrow("Paseo couldn't look up this workspace");
-      await expect(p.rpc(read, { scope: "workspace:ws-a" })).rejects.toThrow("Paseo couldn't look up this workspace");
+      await expect(p.inWorkspace("ws-a").open()).rejects.toThrow(
+        "Paseo couldn't look up this workspace (Timed out). MCP Proxy needs it to pick the MCPs. Try again in a moment.",
+      );
+      await expect(p.rpc(read, { scope: "workspace:ws-a" })).rejects.toThrow(
+        "Paseo couldn't look up this workspace (Timed out). MCP Proxy needs it to pick the MCPs. Try again in a moment.",
+      );
       // One Paseo really doesn't know still opens without MCPs.
       expect(await p.inWorkspace("ws-gone").open()).toEqual([]);
       await expect(p.rpc(read, { scope: "workspace:ws-gone" })).rejects.toThrow("Unknown workspace");
@@ -857,7 +861,9 @@ describe("workspace, project and group MCPs", () => {
       p.store.write("", optIn);
       const cwd = join(own, "a");
       fail("projects");
-      await expect(p.open({ cwd })).rejects.toThrow("Paseo couldn't list its projects");
+      await expect(p.open({ cwd })).rejects.toThrow(
+        "Paseo couldn't list its projects (Timed out). MCP Proxy needs it to pick the MCPs. Try again in a moment.",
+      );
       fail("projects", 1);
       expect(names(await p.open({ cwd }))).toHaveLength(6);
       expect(state.asked).toBe(2);

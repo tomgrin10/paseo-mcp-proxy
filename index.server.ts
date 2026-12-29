@@ -71,7 +71,8 @@ export default function contribute(
     try {
       return await lookup().catch(lookup);
     } catch (error) {
-      throw Error(failure + ", so MCP Proxy can't tell which MCPs apply. Try again.", { cause: error });
+      const reason = error instanceof Error ? error.message.replace(/\.$/, "") : String(error);
+      throw Error(failure + " (" + reason + "). MCP Proxy needs it to pick the MCPs. Try again in a moment.");
     }
   }
   async function discover(api: PaseoApi) {
