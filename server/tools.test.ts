@@ -8,7 +8,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { AgentToolDefinition, PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import { Store, digest } from "./store";
-import { attention, cancelSignIn, change, definition, read, signInLink } from "../shared/contracts";
+import { attention, attentionFeed, cancelSignIn, change, definition, read, signInLink } from "../shared/contracts";
 import { loopback } from "./tools";
 import { signInView } from "../client/sign-in-state";
 import { pluginCaller, type CallPlugin, type InvokePluginRpc } from "./call-plugin/index";
@@ -250,7 +250,15 @@ function plugin(
         turnEnd: () => hooks.get("agent.turn.after")!({ agent: me, turnId: "turn" }, here),
       };
     };
-    return { dir, store, open, call, cards, sent, rpc, turnEnd, inWorkspace, stop: () => stop() };
+    // An open app window: what the feed tells it, until it closes.
+    function appWindow() {
+      const events: Array<{ count: number; revision: string }> = [];
+      const closing = new AbortController();
+      const push = async (event: (typeof events)[number]) => void events.push(event);
+      handlers.get(attentionFeed)!({}, { ...ctx, push, signal: closing.signal });
+      return { events, close: () => closing.abort() };
+    }
+    return { dir, store, open, call, cards, sent, rpc, turnEnd, inWorkspace, appWindow, stop: () => stop() };
   });
 }
 const names = (tools: AgentToolDefinition[]) => tools.map((t) => t.name).filter((n) => n.startsWith("mcp_proxy_"));
@@ -276,6 +284,32 @@ it("attaches the management tools only when the global config opts in", async ()
   expect(names(await open({ tools: taken }))).toHaveLength(6);
   for (const tool of await open()) expect(() => z.toJSONSchema(tool.input)).not.toThrow();
 });
+
+it("tells open windows the count when it changes, and nothing while nothing changes", async () => {
+  const p = await plugin();
+  p.store.write("", { servers: [], disabled: [], agentTools: true });
+  const [first, closed] = [p.appWindow(), p.appWindow()];
+  expect(first.events.map((e) => e.count)).toEqual([0]);
+  closed.close();
+  const target = await oauthMcp();
+  await p.call(await p.open(), "mcp_proxy_save", {
+    server: { name: "acme-docs", transport: "http", target, auth: "oauth" },
+  });
+  await expect.poll(() => first.events.at(-1)?.count, { timeout: 5000 }).toBe(1);
+  expect(closed.events).toHaveLength(1);
+  // A window opened later starts with the current state.
+  const later = p.appWindow();
+  expect(later.events).toEqual([first.events.at(-1)]);
+  // Two more rounds of the plugin's own check: no change, so no event.
+  const told = first.events.length;
+  await new Promise((resolve) => setTimeout(resolve, 6500));
+  expect(first.events).toHaveLength(told);
+  // A change made on the screen or a card is told at once, and an event holds no link or name.
+  const row = (await p.rpc(read, { scope: "" })).rows[0];
+  await p.rpc(change, { action: "disable", scope: "", name: "acme-docs", id: row.id });
+  expect(first.events.at(-1)).toEqual({ count: 0, revision: expect.stringMatching(/^[0-9a-f]{64}$/) });
+  expect(first.events).toHaveLength(told + 1);
+}, 20_000);
 
 it("adds an OAuth MCP, signs in through the chat card and calls its tools", async () => {
   const { store, open, call, cards, rpc, turnEnd } = await plugin();

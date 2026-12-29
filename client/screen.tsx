@@ -3,21 +3,24 @@ import {
   useWorkspaces,
   getPaseoClient,
   useRpc,
+  useSubscription,
   openExternalUrl,
   type PluginScreenProps,
   type PluginSidebarItemProps,
   type PluginIconProps,
 } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, SidebarRow } from "@getpaseo/plugin/client/ui";
-import { useQuery, useMutation } from "@tanstack/react-query";
-import { useState } from "react";
+import { useQuery, useQueryClient, useMutation } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import { mcpIcon, normalViewIcon, compactViewIcon } from "./icons";
 import { GroupsTab, placeIcon, type Place } from "./groups";
 import { DefinitionDetails } from "./definition";
 import { offersSignIn } from "./sign-in-state";
+import { badgeQuery, feedEvent, feedLive } from "./refresh";
 import {
   attention,
+  attentionFeed,
   change,
   read,
   definition,
@@ -42,11 +45,14 @@ const TABS = [
 type TabId = (typeof TABS)[number]["id"];
 export function McpProxySidebarItem({ host, theme, currentScreen, openScreen }: PluginSidebarItemProps) {
   const countRpc = useRpc(attention);
-  const { data } = useQuery({
-    queryKey: ["mcp-proxy-attention", host.id],
-    queryFn: () => countRpc({}),
-    refetchInterval: 5000,
-  });
+  const { data } = useQuery(badgeQuery(host.id, () => countRpc({})));
+  // The one feed of this window: the chat cards refresh on it too.
+  const queries = useQueryClient();
+  const { status } = useSubscription(attentionFeed, {}, (event) => feedEvent(queries, host.id, event));
+  useEffect(() => {
+    feedLive(queries, host.id, status === "live");
+    return () => feedLive(queries, host.id, false);
+  }, [queries, host.id, status]);
   const count = data?.count ?? 0;
   return (
     <SidebarRow
