@@ -23,9 +23,10 @@ function home() {
   const store = new Store(dir);
   return { dir, store, scope: join(dir, "library") };
 }
-// An MCP with two tools, which counts what reaches it.
+// An MCP with two tools, which counts what reaches it. While `slow.until` is set, it answers nothing before that.
 async function books() {
   const calls: string[] = [];
+  const slow: { until?: Promise<void>; asked: () => void } = { asked: () => {} };
   const mcp = new McpServer({ name: "books", version: "1" });
   for (const name of ["find", "shelve"])
     mcp.registerTool(name, { description: name + " a book", inputSchema: { title: z.string() } }, ({ title }) => {
@@ -34,7 +35,11 @@ async function books() {
     });
   const http = new StreamableHTTPServerTransport({ sessionIdGenerator: () => "session" });
   await mcp.connect(http);
-  const server = createServer((req, res) => void http.handleRequest(req, res));
+  const server = createServer(async (req, res) => {
+    slow.asked();
+    await slow.until;
+    await http.handleRequest(req, res);
+  });
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   cleanup.push(() => {
     server.closeAllConnections();
@@ -42,7 +47,7 @@ async function books() {
     return mcp.close();
   });
   const target = "http://127.0.0.1:" + (server.address() as { port: number }).port;
-  return { calls, server: definition.parse({ name: "books", transport: "http", target, auth: "none" }) };
+  return { calls, slow, server: definition.parse({ name: "books", transport: "http", target, auth: "none" }) };
 }
 // The plugin as Paseo runs it, for an agent in the library project.
 async function plugin() {
@@ -145,6 +150,61 @@ describe("a change while a call waits for the MCPs", () => {
     // And it stays so afterwards.
     expect((await shelve()).isError).toBe(true);
   });
+});
+
+it.each(["search", "all"] as const)("the endpoint's groups are checked at every call, tools: %s", async (tools) => {
+  const { dir, store } = home();
+  const rt = new ProxyRuntime(store);
+  const made = new Endpoint(rt, join(dir, "endpoint.key"));
+  cleanup.push(
+    () => rt.close(),
+    () => made.close(),
+  );
+  const { server, calls, slow } = await books();
+  const { url } = await made.access();
+  const { port } = store.load("").endpoint!;
+  const write = (groups: string[]) =>
+    store.write("", {
+      servers: [{ ...server, groups: ["work"] }],
+      disabled: [],
+      groups: [{ name: "work", projects: [], workspaces: [] }],
+      endpoint: { port, tools, groups },
+    });
+  write(["work"]);
+  const key = readFileSync(join(dir, "endpoint.key"), "utf8").trim();
+  const shelve = { name: "books_shelve", arguments: { title: "Tides" } };
+  const call = async () => {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + key,
+        connection: "close",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: tools === "all" ? shelve : { name: "mcp_call", arguments: shelve },
+      }),
+    });
+    return ((await response.json()) as { result: { isError?: boolean } }).result;
+  };
+  expect((await call()).isError).toBeFalsy();
+  expect(calls).toEqual(["shelve"]);
+  calls.length = 0;
+  // The MCP lists its tools again, and the call waits for that.
+  let answer = () => {};
+  slow.until = new Promise((done) => (answer = done));
+  const asked = new Promise<void>((done) => (slow.asked = done));
+  (Array.from(rt.connections.values())[0] as unknown as { next: number }).next = 0;
+  const pending = call();
+  await asked;
+  write([]);
+  answer();
+  expect({ refused: (await pending).isError, calls }).toEqual({ refused: true, calls: [] });
+  expect((await call()).isError).toBe(true);
 });
 
 it("an open session can't manage MCPs once agent management is off", async () => {
