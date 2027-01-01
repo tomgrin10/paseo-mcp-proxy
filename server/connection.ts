@@ -4,6 +4,8 @@ import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontex
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { ToolListChangedNotificationSchema, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import type { JsonSchemaType, JsonSchemaValidator, jsonSchemaValidator } from "@modelcontextprotocol/sdk/validation";
 import type { Definition } from "../shared/contracts";
 import type { Secret } from "./store";
 import { Login, SignInRequired, type Callbacks } from "./oauth";
@@ -15,6 +17,24 @@ export type SignInEvent =
   | { kind: "failed"; reason: string }
   | { kind: "cancelled" }
   | { kind: "expired" };
+
+// Checks structured answers against a tool's output schema. The client asks for every tool's check at every listing, once
+// a minute per MCP, and its own validator keeps all it ever compiled for as long as the MCP stays connected: gigabytes
+// in days. Here each check is compiled when an answer first needs it, and nothing outlives the listing it came from.
+const outputChecks: jsonSchemaValidator = {
+  getValidator<T>(schema: JsonSchemaType): JsonSchemaValidator<T> {
+    let check: JsonSchemaValidator<T> | undefined;
+    return (answer) => {
+      try {
+        check ??= new AjvJsonSchemaValidator().getValidator<T>(schema);
+      } catch {
+        // A schema we can't read says nothing about the answer, and the call has already been made: pass it on.
+        check = (data) => ({ valid: true, data: data as T, errorMessage: undefined });
+      }
+      return check(answer);
+    };
+  },
+};
 
 export class Connection {
   client?: Client;
@@ -177,7 +197,10 @@ export class Connection {
       return;
     }
     const existing = this.client;
-    const client = (this.client ??= new Client({ name: "paseo-mcp-proxy", version: "0.1.0" }));
+    const client = (this.client ??= new Client(
+      { name: "paseo-mcp-proxy", version: "0.1.0" },
+      { jsonSchemaValidator: outputChecks },
+    ));
     try {
       if (!existing) {
         this.challenge = undefined;
