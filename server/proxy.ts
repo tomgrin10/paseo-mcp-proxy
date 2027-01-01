@@ -95,6 +95,7 @@ function timedOut(error: unknown, limit: number) {
 export function projectName(scope: string) {
   return scope.split(/[\\/]/).filter(Boolean).at(-1) ?? scope;
 }
+type Groups = string[] | (() => string[]);
 export class ProxyRuntime {
   projects = new Set<string>();
   // Workspaces seen this run, by scope. Ones with their own MCPs are also saved in the store.
@@ -267,13 +268,13 @@ export class ProxyRuntime {
   }
   // What an agent there gets: global MCPs for everyone or its group, then project, then workspace ones. A more
   // specific scope replaces an MCP with the same ID, and its hidden list hides less specific ones.
-  // `groups` overrides the scope's own group, e.g. for the local endpoint.
-  effective(scope: string, groups?: string[]) {
+  // `groups` overrides the scope's own group, e.g. for the local endpoint; a function is asked again every time.
+  effective(scope: string, groups?: Groups) {
     const { rows, errors } = this.reconcile(scope);
     if (errors.length) return [];
     const chain = this.chain(scope);
     const own = this.groupOf(scope)?.name;
-    const reach = groups ?? (own ? [own] : []);
+    const reach = (typeof groups === "function" ? groups() : groups) ?? (own ? [own] : []);
     let hidden: string[][];
     try {
       hidden = chain.map((s) => (s ? this.store.load(s).disabled : []));
@@ -291,7 +292,7 @@ export class ProxyRuntime {
     });
   }
   // Waits up to 3 s for the effective servers to list their tools.
-  async ready(scope: string, groups?: string[]) {
+  async ready(scope: string, groups?: Groups) {
     const rows = this.effective(scope, groups);
     let timer: NodeJS.Timeout | number | undefined;
     try {
@@ -362,9 +363,10 @@ export class ProxyRuntime {
     const note = `\n[cut: showed ${kept} of ${total} bytes; pass saveTo for the full result]`;
     return { isError: result.isError, text: shown + note };
   }
-  // Resolved on every call so servers connected after the session opened are usable.
-  available(rows: Row[]) {
-    return rows.flatMap((r) => {
+  // Resolved on every call so servers connected after the session opened are usable. Takes no rows from before a wait:
+  // what the scope may use can change while its MCPs list their tools.
+  available(scope: string, groups?: Groups) {
+    return this.effective(scope, groups).flatMap((r) => {
       const c = this.connections.get(r.id);
       if (!r.trusted || r.disabled || !c?.client) return [];
       return c.tools
@@ -379,7 +381,7 @@ export class ProxyRuntime {
       return "all";
     }
   }
-  search(scope: string, taken: Set<string>, via = "", groups?: string[]) {
+  search(scope: string, taken: Set<string>, via = "", groups?: Groups) {
     const guidance = this.effective(scope, groups).flatMap((r) =>
       r.trusted && !r.disabled && r.server.instructions ? ["MCP " + r.server.name + ": " + r.server.instructions] : [],
     );
@@ -402,7 +404,9 @@ export class ProxyRuntime {
           const { query, schema } = input as { query: string; schema?: boolean };
           const exact = query.trim();
           const terms = query.toLowerCase().split(/\W+/).filter(Boolean);
-          const matches = this.available(await this.ready(scope, groups))
+          await this.ready(scope, groups);
+          const matches = this.available(scope, groups)
+            .filter((m) => !taken.has(m.name))
             .map((m) => {
               const text = [m.name, m.mcp, m.tool.description ?? ""].join(" ").toLowerCase();
               return {
@@ -454,7 +458,8 @@ export class ProxyRuntime {
             saveTo?: string;
             maxBytes?: number;
           };
-          const m = this.available(await this.ready(scope, groups)).find((m) => m.name === name);
+          await this.ready(scope, groups);
+          const m = this.available(scope, groups).find((m) => m.name === name && !taken.has(name));
           if (!m) return { isError: true, text: "MCP tool unavailable. Search again." };
           let path: string | undefined;
           try {
@@ -471,7 +476,7 @@ export class ProxyRuntime {
     ];
     return { tools: tools.filter((t) => !taken.has(t.name)), instructions: [searchInstructions] };
   }
-  async session(scope: string, taken: Set<string>, via = "", mode = this.toolMode(), groups?: string[]) {
+  async session(scope: string, taken: Set<string>, via = "", mode = this.toolMode(), groups?: Groups) {
     if (mode === "search") return this.search(scope, taken, via, groups);
     const result: AgentToolDefinition[] = [];
     const instructions: string[] = [];
