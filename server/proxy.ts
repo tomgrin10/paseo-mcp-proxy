@@ -362,9 +362,10 @@ export class ProxyRuntime {
     const note = `\n[cut: showed ${kept} of ${total} bytes; pass saveTo for the full result]`;
     return { isError: result.isError, text: shown + note };
   }
-  // Resolved on every call so servers connected after the session opened are usable.
-  available(rows: Row[]) {
-    return rows.flatMap((r) => {
+  // Resolved on every call so servers connected after the session opened are usable. Takes no rows from before a wait:
+  // what the scope may use can change while its MCPs list their tools.
+  available(scope: string, groups?: string[]) {
+    return this.effective(scope, groups).flatMap((r) => {
       const c = this.connections.get(r.id);
       if (!r.trusted || r.disabled || !c?.client) return [];
       return c.tools
@@ -402,7 +403,9 @@ export class ProxyRuntime {
           const { query, schema } = input as { query: string; schema?: boolean };
           const exact = query.trim();
           const terms = query.toLowerCase().split(/\W+/).filter(Boolean);
-          const matches = this.available(await this.ready(scope, groups))
+          await this.ready(scope, groups);
+          const matches = this.available(scope, groups)
+            .filter((m) => !taken.has(m.name))
             .map((m) => {
               const text = [m.name, m.mcp, m.tool.description ?? ""].join(" ").toLowerCase();
               return {
@@ -454,7 +457,8 @@ export class ProxyRuntime {
             saveTo?: string;
             maxBytes?: number;
           };
-          const m = this.available(await this.ready(scope, groups)).find((m) => m.name === name);
+          await this.ready(scope, groups);
+          const m = this.available(scope, groups).find((m) => m.name === name && !taken.has(name));
           if (!m) return { isError: true, text: "MCP tool unavailable. Search again." };
           let path: string | undefined;
           try {
