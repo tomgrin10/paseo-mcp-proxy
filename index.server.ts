@@ -161,6 +161,7 @@ export default function contribute(
   }
   const tick = () => {
     announce();
+    void signIns.sync();
     endpoint.sync();
     for (const c of rt.connections.values())
       nextStep.settled(askKey(c.scope, c.d.name), c.status, c.tools.length, search());
@@ -169,7 +170,6 @@ export default function contribute(
   const timer = setInterval(() => {
     tick();
     void nextStep.flush();
-    void signIns.sync();
   }, 3000);
   server.addHook("workspace.create.after", async (_event, { paseo }) => {
     nextStep.use(paseo);
@@ -212,15 +212,13 @@ export default function contribute(
   });
   server.addHook("agent.open.before", async ({ request }, { paseo }) => {
     nextStep.use(paseo);
-    if (request.purpose === "history") return;
-    const scope = await scopeOf(request, paseo);
-    if (scope === undefined) return;
-    const taken = new Set(request.tools.map((t) => t.name));
     // Older hosts send no capabilities and always deliver attached tools.
     const capabilities = (request as { capabilities?: Capabilities }).capabilities;
-    const managed = agentsManage(request)
-      ? agentTools({ rt, store, apply, scopeOf, card, signIns, nextStep }, taken, capabilities)
-      : [];
+    if (request.purpose === "history" || request.background || capabilities?.tools === false) return;
+    const scope = await scopeOf(request, paseo);
+    if (scope === undefined) return;
+    const taken = new Set([...request.tools.map((t) => t.name), ...(capabilities?.disabledTools ?? [])]);
+    const managed = agentsManage() ? agentTools({ rt, store, apply, scopeOf, card, signIns, nextStep }, taken) : [];
     const { tools, instructions } = await rt.session(scope, taken);
     return {
       ...request,
@@ -261,8 +259,7 @@ export default function contribute(
       group: scope ? rt.groupOf(scope)?.name : undefined,
     };
   });
-  function agentsManage(request: { background?: boolean }) {
-    if (request.background) return false;
+  function agentsManage() {
     try {
       return !!store.load("").agentTools;
     } catch {
@@ -479,7 +476,7 @@ export default function contribute(
       }
       rt.log(scope, name, "Sign-in started after trust");
       // The trust card the agent posted turns into the sign-in in place, so no second card goes to the chat.
-      void signIns.asked(name, { id: row.id, agentId: ask.agents.at(-1)!, title, paste: loopback(url) });
+      void signIns.asked({ id: row.id, agentId: ask.agents.at(-1)!, title, paste: loopback(url) });
       return url;
     }
     // It takes an API key: the trust card asks for it in place, and the agent hears once it connects.
