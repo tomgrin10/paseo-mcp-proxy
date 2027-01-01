@@ -397,7 +397,7 @@ export function agentTools(runtime: Runtime, taken: Set<string>) {
           if (!url) throw Error("No sign-in page");
           nextStep?.asked(askKey(row.scope, name), "signIn", agent.id, title);
           card(agent.id, { ...signInCard, key: row.scope + "\n" + name, data: { scope: row.scope, name, title, url } });
-          void signIns?.asked(name, { id: row.id, agentId: agent.id, title, paste: loopback(url) });
+          void signIns?.asked({ id: row.id, agentId: agent.id, title, paste: loopback(url) });
           return {
             scope: row.scope,
             name,
