@@ -156,7 +156,14 @@ export class Endpoint {
     try {
       settings = this.rt.store.load("").endpoint;
     } catch {}
-    const groups = this.groups(settings?.groups ?? []);
+    // Asked again after every wait, like an agent's own group: the config can change while the MCPs list their tools.
+    const groups = () => {
+      try {
+        return this.groups(this.rt.store.load("").endpoint?.groups ?? []);
+      } catch {
+        return [];
+      }
+    };
     const { tools, instructions } = await this.rt.session(
       "",
       new Set(),
